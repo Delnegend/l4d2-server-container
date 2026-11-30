@@ -13,3 +13,8 @@ data/
 # Python cache
 __pycache__/
 *.pyc
+
+# Rust build output of the daemon
+daemon/target/
+
+references/

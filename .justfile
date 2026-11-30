@@ -211,12 +211,15 @@ clean-all:
     -rm -rf "{{smoke_dir}}"
     @echo "pruned the build cache; the next build re-downloads the game"
 
-# Reserved for future checks; currently performs no validation.
+# Format, lint and unit-test the daemon (daemon/).
 check:
+    cd daemon && cargo fmt --check
+    cd daemon && cargo clippy --locked --all-targets -- -D warnings
+    cd daemon && cargo test --locked
 
 # Everything CI does, before pushing.
 verify: check smoke
-    @echo "smoke (linking, A2S self-check, plugin stack) passed"
+    @echo "daemon checks and smoke (linking, A2S self-check, plugin stack) passed"
 
 
 # Language-agnostic version contract for Delnegend/actions/resolve-release.

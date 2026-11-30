@@ -1,0 +1,30 @@
+[package]
+name = "l4d2d"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "Container init for the L4D2 dedicated server: installs, supervises and exposes it over Discord"
+
+[dependencies]
+anyhow = "1.0.105"
+# Embedded fallback for Steam downloads that the ISP blocks; library only (no CLI).
+dpi-proxy = { git = "https://github.com/Delnegend/dpi-proxy", rev = "58042a253431276c1d47faf39cf91bd8a5674814", default-features = false }
+futures-util = "0.3.34"
+nix = { version = "0.32.0", features = ["signal", "process"] }
+poise = "0.7.1"
+# Same reqwest line serenity 0.12 already pulls in, so there is one HTTP stack.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.2"
+shlex = "2.0.1"
+tar = "0.4.46"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal", "time", "net", "sync", "fs", "io-util"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+zstd = "0.14.5"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
