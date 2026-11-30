@@ -7,6 +7,9 @@ services:
     image: ${L4D2_IMAGE:-ghcr.io/delnegend/l4d2-server-container:latest}
     container_name: l4d2-server
     restart: unless-stopped
+    # l4d2d asks the server to quit, then SIGTERM after 5s, then SIGKILL after
+    # 10s; the default 10s grace would cut that short.
+    stop_grace_period: 20s
     # host networking avoids UDP NAT overhead and allows local LAN discovery
     network_mode: host
     userns_mode: keep-id
@@ -29,6 +32,11 @@ services:
       - ADMIN_USERS=${ADMIN_USERS:-}
       - BLOCK_NO_STEAM_LOGON=${BLOCK_NO_STEAM_LOGON:-1}
       - EXTRA_ARGS=${EXTRA_ARGS:-}
+      # Discord control bot (off while DISCORD_TOKEN is empty); see docs/discord.md
+      - DISCORD_TOKEN=${DISCORD_TOKEN:-}
+      - DISCORD_ALLOWED_USERS=${DISCORD_ALLOWED_USERS:-}
+      - DISCORD_GUILD_ID=${DISCORD_GUILD_ID:-}
+      - MAPS_MAX_SIZE_MB=${MAPS_MAX_SIZE_MB:-4096}
       # GAME_MANIFEST is deliberately absent here: an empty interpolation
       # default would override the value the image bakes in. The image's ARG
       # is the default and the .env file above is the override.

@@ -6,17 +6,21 @@
 #
 # Stages, in the order they layer:
 #
-#   base     - lean runtime with Debian, 32-bit runtime libs, curl, tar, zstd, and python3
+#   base     - lean runtime with Debian and the 32-bit runtime libs
+#   daemon   - compiles l4d2d, the Rust init that installs, supervises and
+#              exposes the server over Discord (source in daemon/)
 #   mods     - stages the 8-player mod overlay independently for cache efficiency
-#   vanilla  - FROM base, adds entrypoint and configuration (vanilla 4-player server)
+#   vanilla  - FROM base, adds l4d2d and configuration (vanilla 4-player server)
 #   server   - FROM vanilla, adds the mod overlay (published 8-player default server)
 #   podman build --target vanilla -t l4d2:vanilla .
 #   podman build --target server  -t l4d2:latest  .
 #
 # Docs: docs/architecture.md, docs/configuration.md, docs/eight-players.md,
-#       docs/troubleshooting.md, docs/maintenance.md
+#       docs/troubleshooting.md, docs/maintenance.md, docs/discord.md
 
 ARG DEBIAN_IMAGE=debian:trixie-slim
+# Same Debian release as DEBIAN_IMAGE, so the binary links against the same glibc.
+ARG RUST_IMAGE=docker.io/library/rust:1.100-slim-trixie
 ARG SERVER_VERSION=dev
 
 ARG APP_ID=222860
@@ -53,20 +57,18 @@ LABEL org.opencontainers.image.version="${SERVER_VERSION}"
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Install 32-bit runtime dependencies for Source Engine and release downloader tools
+# 32-bit runtime dependencies for the Source engine. Downloading, checksumming
+# and unpacking the server files is done by l4d2d itself, so no curl, zstd or
+# python3 here.
 RUN dpkg --add-architecture i386 && \
     apt-get update && \
     apt-get install -y --no-install-recommends \
         ca-certificates \
-        curl \
         lib32gcc-s1 \
         lib32stdc++6 \
         libc6:i386 \
         libcurl4-gnutls-dev:i386 \
         locales \
-        python3 \
-        tar \
-        zstd \
     && rm -rf /var/lib/apt/lists/*
 
 RUN useradd -m -u 1000 -s /bin/bash steam && \
@@ -77,6 +79,20 @@ USER steam
 WORKDIR /data
 
 EXPOSE 27015/tcp 27015/udp 26901/udp
+
+# ===========================================================================
+# daemon - builds l4d2d, the container's init process
+# ===========================================================================
+FROM ${RUST_IMAGE} AS daemon
+
+WORKDIR /src
+COPY daemon/Cargo.toml daemon/Cargo.lock ./
+COPY daemon/src ./src
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --release --locked && \
+    install -m 0755 target/release/l4d2d /l4d2d
+
 # ===========================================================================
 # mods - downloads and stages the 8-player mod overlay independently
 # ===========================================================================
@@ -170,7 +186,7 @@ RUN set -eux; \
 COPY l4dmultislots.cfg /opt/l4d2-overlay/left4dead2/cfg/sourcemod/l4dmultislots.cfg
 
 # ===========================================================================
-# vanilla - base + entrypoint + config template (clean 4-player vanilla)
+# vanilla - base + l4d2d + config template (clean 4-player vanilla)
 # ===========================================================================
 FROM base AS vanilla
 
@@ -179,16 +195,14 @@ ARG SERVER_VERSION
 LABEL description="Left 4 Dead 2 Dedicated Server, vanilla 4-player"
 LABEL org.opencontainers.image.version="${SERVER_VERSION}"
 
-USER root
-
-COPY entrypoint.py /entrypoint.py
+COPY --from=daemon /l4d2d /usr/local/bin/l4d2d
 COPY server.cfg.template /defaults/server.cfg.template
-RUN chmod +x /entrypoint.py
 
 USER steam
 WORKDIR /data
 
-ENTRYPOINT ["/entrypoint.py"]
+# l4d2d is PID 1: it reaps orphans and turns SIGTERM into a clean shutdown.
+ENTRYPOINT ["/usr/local/bin/l4d2d"]
 
 # ===========================================================================
 # server - vanilla + 8-player mod overlay (published default image)
@@ -208,4 +222,4 @@ COPY server_custom.cfg /defaults/server_custom.cfg
 USER steam
 WORKDIR /data
 
-ENTRYPOINT ["/entrypoint.py"]
+ENTRYPOINT ["/usr/local/bin/l4d2d"]
