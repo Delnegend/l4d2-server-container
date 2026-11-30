@@ -15,6 +15,6 @@ updates:
       prefix: "chore(deps)"
     assignees:
       - "Delnegend"
-    # Supply chain security: quarantine newly published versions for 14 days
+    # Supply chain security: quarantine newly published versions for 7 days
     cooldown:
-      default-days: 14
+      default-days: 7
