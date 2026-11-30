@@ -26,6 +26,10 @@ Copy `.env.example` to `.env` and edit it. Compose passes each of these through.
 | `ADMIN_USERS` | `""` | Comma-separated SteamIDs granted root admin in SourceMod (e.g. `STEAM_1:0:12345678, 76561198012345678`). |
 | `BLOCK_NO_STEAM_LOGON` | `1` | Loads the plugin that stops the engine dropping players with "No Steam logon". `0` leaves it unlinked; SourceMod modes only, `vanilla` never loads plugins. |
 | `EXTRA_ARGS` | `""` | Appended to the `srcds_run` command line. Certain flags are rejected at startup; see [troubleshooting.md](troubleshooting.md#rejected-flags). |
+| `DISCORD_TOKEN` | `""` | Bot token for the Discord control bot. Empty turns the bot off. See [discord.md](discord.md). |
+| `DISCORD_ALLOWED_USERS` | `""` | Comma-separated Discord user IDs allowed to use the bot. Empty means nobody. |
+| `DISCORD_GUILD_ID` | `""` | Discord server ID that gets its own instant copy of the slash commands. Empty: they work in every server the bot is in. DMs with the bot work either way. |
+| `MAPS_MAX_SIZE_MB` | `4096` | Largest file `/maps add` will download, and the most a ZIP may unpack to. |
 
 ### Admin users
 
@@ -39,7 +43,7 @@ Copy `.env.example` to `.env` and edit it. Compose passes each of these through.
 
 > **`SERVER_PASSWORD` is best left empty.** L4D2 has a long-standing bug where
 > the password prompt hangs when `sv_allow_lobby_connect_only` is `0`, which is
-> what the template sets. The entrypoint logs a note when it is non-empty.
+> what the template sets. `l4d2d` logs a note when it is non-empty.
 
 `GAME_MANIFEST` is the build-time pin that specifies the game depot manifest.
 Leaving it empty in `.env` leaves the image's baked version in force.
@@ -62,7 +66,7 @@ server.cfg.template          baked into the image
 
 So:
 
-- **Do not edit `server.cfg`.** It is overwritten every start; the entrypoint
+- **Do not edit `server.cfg`.** It is overwritten every start; `l4d2d`
   logs a warning when it notices your edits are about to be discarded.
 - **Do edit `server_custom.cfg`.** It is created on first start, never
   overwritten, and appended verbatim; later values override earlier ones, so
@@ -74,7 +78,7 @@ So:
 
 - **No `exec` lines in `server_custom.cfg`.** The engine resolves `exec`
   against the install root, which lives in the image rather than the volume, so
-  it silently finds nothing. The entrypoint appends the file instead; see
+  it silently finds nothing. `l4d2d` appends the file instead; see
   [architecture.md](architecture.md#one-engine-quirk-worth-knowing).
 
 ## Cvars the engine does not have
@@ -99,12 +103,14 @@ command line, unlike in a config file, where it stays quiet.
 
 | Content | Path | Kind |
 |---|---|---|
-| Custom map (`.vpk`) | `data/left4dead2/maps/` | real directory on the volume |
-| Custom campaign | `data/left4dead2/scripts/` for the `.txt`, `maps/` for the VPKs | real directory |
+| Custom map or campaign (`.vpk`) | `data/left4dead2/addons/` | real files on the volume; the folder the engine mounts addon VPKs from |
+| Loose map (`.bsp`) | `data/left4dead2/maps/` | real directory on the volume |
 | Campaign rotation | `data/left4dead2/mapcycle.txt` | real file |
 
 All of it is real files on the volume, dropped-in content sitting beside the
-stock content rather than replacing it.
+stock content rather than replacing it. The Discord bot's `/maps add`,
+`/maps list` and `/maps delete` manage the VPKs in `addons/` for you; see
+[discord.md](discord.md). New or deleted VPKs take effect on the next restart.
 
 ## SourceMod and MetaMod
 

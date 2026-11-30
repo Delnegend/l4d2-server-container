@@ -36,10 +36,12 @@ Look for `Self-check OK: server answers A2S queries` in the log to confirm the s
 - **Clean host storage**: Game files stay read-only in the image; your host volume only stores ~50 MB of configs, maps, and logs.
 - **Flexible server modes**: Set `SERVER_MODE` to `8players` (default), `sourcemod` (4-player with admin tools), or `vanilla` (pure 4-player stock server).
 - **Unprivileged security**: Runs safely as standard non-root user `steam` (UID 1000) with automatic visibility self-checks.
+- **Discord control (optional)**: A bot with `/status`, `/restart` and `/maps add|list|delete` (Steam Workshop links and collections included), usable in a server or straight from a DM, showing the live map and player count as its status. Only the Discord IDs you list can use it.
 
 ## Documentation
 
 - **[Architecture](docs/architecture.md)**: Multi-stage build graph, cache optimization, and volume symlinking.
+- **[Discord](docs/discord.md)**: Discord control bot: setup, commands, and who may use it.
 - **[Development](docs/development.md)**: Prerequisites, building local images, running smoke tests, and contribution workflow.
 - **[Deployment](docs/deployment.md)**: Deployment via Podman Compose or Docker Compose, container CLI, logs, and upgrades. See [configuration](docs/configuration.md), [8-player setup](docs/eight-players.md), [mods](docs/mods.md), [maintenance](docs/maintenance.md), and [troubleshooting](docs/troubleshooting.md).
 

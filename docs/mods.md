@@ -18,7 +18,7 @@ a SourceMod plugin, a MetaMod extension, or map/campaign content.
 
 ## The rule that governs everything
 
-On every start the entrypoint copies the overlay the image carries at
+On every start `l4d2d` copies the overlay the image carries at
 `/opt/l4d2-overlay` over the install, and it merges `addons/` and `cfg/`
 differently on purpose:
 
@@ -34,7 +34,7 @@ So:
 - **A file in `cfg/`, `maps/` or `scripts/` sticks.** Real files on the volume,
   surviving restarts.
 - **A custom plugin or file in `addons/` sticks across restarts too.**
-  The entrypoint symlinks the image's mod overlay without deleting existing
+  `l4d2d` symlinks the image's mod overlay without deleting existing
   volume files. If you run in `SERVER_MODE=vanilla` mode, image overlay symlinks are
   temporarily unlinked, leaving your custom volume files intact.
 
@@ -69,7 +69,7 @@ RUN set -eux; \
     rm -f /tmp/p.smx
 ```
 
-No `chown` is needed: the entrypoint copies the overlay as an unprivileged user
+No `chown` is needed: `l4d2d` copies the overlay as an unprivileged user
 and `--no-preserve=ownership` makes that work.
 
 Pin it to a commit, not a branch, so a rebuild gets the same bytes. A `.smx`
@@ -138,19 +138,24 @@ MetaMod's `linux64/` module; that is the source of the harmless
 
 | Content | Goes in |
 |---|---|
-| Map (`.vpk`) | `data/left4dead2/maps/` |
-| Campaign `.txt` definition | `data/left4dead2/scripts/` |
-| Campaign VPKs | `data/left4dead2/maps/` |
+| Map or campaign (`.vpk`) | `data/left4dead2/addons/` |
+| Loose map (`.bsp`) | `data/left4dead2/maps/` |
 
-Both directories are real and untouched by the overlay, so files land next to
-the stock content and survive a game update.
+`addons/` is where the engine mounts addon VPKs from, and it is what the
+workshop tooling uses. VPKs there are real files on the volume: the overlay
+only adds symlinks next to them, and a game update unpacks over the install
+without deleting anything. A new VPK is picked up on the next restart.
 
-Workshop VPKs are conventionally dropped straight into
-`data/left4dead2/addons/`, because that is where the engine looks for mounted
-content and it is what the workshop tooling does. It works, and it survives
-restarts, but an install swap deletes it, silently, and the server boots
-without the campaign. If a map is worth more than a re-download, move it to
-`maps/` once you are happy with it.
+The easiest way is the Discord bot: `/maps add` takes a Steam Workshop link,
+ID or collection (pulling in required items too), a direct link, or an
+uploaded file (a `.vpk`, or a `.zip` of them), checks it really is a VPK, and
+shows which maps it contains. `/maps list` and `/maps delete` cover the rest;
+see [discord.md](discord.md). Copying files in by hand works the same way:
+
+```bash
+podman compose cp ./mycampaign.vpk l4d2:/data/left4dead2/addons/
+podman compose restart l4d2
+```
 
 Two cvars matter for custom content, and the image already sets both:
 
