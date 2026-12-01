@@ -1,0 +1,21 @@
+# Allow-list: the build context is everything NOT excluded, so exclude
+# everything and name only what the Dockerfile COPYs. A new top-level file
+# stays out of the build (and out of the image's cache keys) until it is added
+# here on purpose.
+#
+# Without this, `podman build .` tars up ./data (the downloaded game, ~10 GB),
+# ./target (~2.6 GB), .env (local secrets) and .git before the first step runs.
+*
+
+# The Rust daemon (stage `daemon`)
+!Cargo.toml
+!Cargo.lock
+!src/
+
+# Config templates and the bundled plugin (stages `mods`, `vanilla`, `server`)
+!assets/
+
+# Editor and OS leftovers that could sit inside the allowed folders
+**/.DS_Store
+**/*.swp
+**/*~
