@@ -11,16 +11,16 @@
 //! `/set-map` and `/delete-map` are one private message the admin clicks
 //! through; `session.rs` is the engine they share and pages campaigns 25 at a
 //! time, the most a Discord dropdown holds. Shared by the map commands:
-//! `installed.rs` (what is in `addons/`), `loaded.rs` (that plus the readable
-//! names and the server's state) and `screen.rs` (messages, buttons, paging).
+//! `loaded.rs` (the installed maps plus the readable names and the server's
+//! state) and `screen.rs` (messages, buttons, paging). What is installed and
+//! how to install it live in `maps/`.
 //! This file is the list of every command.
 //!
 //! Map screens show readable names only: file names, Workshop IDs and internal
-//! map names stay out of sight (see `names.rs`).
+//! map names stay out of sight (see `maps/names.rs`).
 
 mod add;
 mod delete;
-mod installed;
 mod loaded;
 mod restart;
 mod screen;
@@ -30,13 +30,7 @@ mod status;
 #[cfg(test)]
 mod testing;
 
-#[cfg(test)]
-pub use add::{Done, add_workshop};
-#[cfg(test)]
-pub use installed::workshop_ids;
-pub use installed::{Campaign, group, list};
-
-use crate::bot::{Data, Error};
+use crate::discord::{Data, Error};
 
 /// Every slash command, in the order Discord lists them.
 pub fn all() -> Vec<poise::Command<Data, Error>> {

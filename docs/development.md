@@ -24,19 +24,16 @@ just smoke
 
 The container's main process is `l4d2d`, a Rust program in `src/`:
 
-| File | Does |
+| Path | Does |
 |---|---|
-| `src/bootstrap.rs` | Install/update the server files, link mods, write admins and `server.cfg` |
-| `src/supervisor.rs` | Run the engine, restart it on crash or request, stop it cleanly, reap orphans |
+| `src/main.rs`, `src/config.rs`, `src/state.rs` | Start-up and shutdown, settings from the environment, state shared by the bot and the supervisor |
 | `src/log.rs` | Logging setup: one `tracing` subscriber (level and module on each line, `RUST_LOG` to change the detail) and the banner for configuration errors. Log with `tracing::info!`, `warn!` and `error!`; there is no custom logging macro. |
-| `src/a2s.rs` | Server-browser queries (map, players) and the visibility self-check |
-| `src/bot.rs` | The Discord connection: who may use the bot, error reporting, the bot's presence, and command registration |
-| `src/commands/` | One file or folder per slash command: `status.rs`, `restart.rs`, `add/` (`/add-map`: `mod.rs` the form and restart, `parse.rs` the pasted lines, `run.rs` the batch with progress, `files.rs` downloading and installing, `report.rs` the result text), `set.rs` and `delete.rs`. Shared: `mod.rs` (the command list), `session.rs` (the click handling behind `/set-map` and `/delete-map`), `installed.rs` (listing installed VPKs and grouping them into campaigns), `loaded.rs` (that plus readable names and the server's state), `screen.rs` (messages, buttons, paging). Screens are built by pure functions, and a test checks all of them against Discord's size limits |
-| `src/names.rs` | The map catalog: every official and installed campaign with readable names, and the lookup from internal map name to label. Official names come from the game's own VPK text; see [discord.md](discord.md#commands). |
-| `src/switch.rs`, `src/rcon.rs` | Switching the running server's map: a small Source RCON client (the address comes from the kernel's TCP table, because the engine only listens on one address) and the `changelevel` + wait-for-arrival logic |
-| `src/vpk.rs` | Reading VPK contents (maps, addoninfo, mission files) |
-| `src/workshop.rs` | Steam Workshop lookups: IDs, collections, required items, multi-part uploads |
-| `src/fetch.rs` | HTTP that retries through an embedded [dpi-proxy](https://github.com/Delnegend/dpi-proxy) (a git dependency pinned by commit) when the direct request fails |
+| `src/setup/` | `bootstrap.rs`: install/update the server files, link mods, write admins and `server.cfg` |
+| `src/server/` | The game process and talking to it: `supervisor.rs` runs the engine, restarts it on crash or request, stops it cleanly and reaps orphans; `a2s.rs` server-browser queries (map, players) and the visibility self-check; `rcon.rs` a small Source RCON client (the address comes from the kernel's TCP table, because the engine only listens on one address); `switch.rs` the `changelevel` + wait-for-arrival logic |
+| `src/net/` | `download.rs` file downloads; `fetch.rs` HTTP that retries through an embedded [dpi-proxy](https://github.com/Delnegend/dpi-proxy) (a git dependency pinned by commit) when the direct request fails |
+| `src/maps/` | Everything about map files, with no Discord in it: `installed.rs` lists the installed VPKs and groups them into campaigns, `install.rs` downloads and installs them, `vpk.rs` reads VPK contents (maps, addoninfo, mission files), `names.rs` is the catalog of every official and installed campaign with readable names (official names come from the game's own VPK text; see [discord.md](discord.md#commands)), `workshop.rs` Steam Workshop lookups (IDs, collections, required items, multi-part uploads) |
+| `src/discord/` | `mod.rs`: the connection, who may use the bot, error reporting, the bot's presence and command registration |
+| `src/discord/commands/` | One file or folder per slash command: `status.rs`, `restart.rs`, `add/` (`/add-map`: `mod.rs` the form and restart, `parse.rs` the pasted lines, `run.rs` the batch with progress, `report.rs` the result text), `set.rs` and `delete.rs`. Shared: `mod.rs` (the command list), `session.rs` (the click handling behind `/set-map` and `/delete-map`), `loaded.rs` (installed maps plus readable names and the server's state), `screen.rs` (messages, buttons, paging). Screens are built by pure functions, and a test checks all of them against Discord's size limits |
 
 Tests that talk to real services are marked ignored, run them on purpose:
 `L4D2_PORT=<port> RCON_PASSWORD=<pw> [CMD=status] cargo test live_rcon -- --ignored --nocapture`

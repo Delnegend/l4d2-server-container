@@ -8,14 +8,14 @@ use tokio::sync::watch;
 use tracing::info;
 
 use super::ADD_TITLE;
-use super::files::{Done, Outcome, add, add_workshop, sanitize};
 use super::parse::Plan;
 use super::report::{changed_any, render_outcomes};
-use crate::bot::{Context, clip};
-use crate::commands::screen::busy;
-use crate::download::human_size;
-use crate::fetch::Fetcher;
-use crate::workshop;
+use crate::discord::commands::screen::busy;
+use crate::discord::{Context, clip};
+use crate::maps::install::{Done, Outcome, add, add_workshop, sanitize};
+use crate::maps::workshop;
+use crate::net::download::human_size;
+use crate::net::fetch::Fetcher;
 
 /// Progress prefix like "(2/3) " when a plan has several steps.
 fn step_prefix(step: usize, steps: usize) -> String {
@@ -195,7 +195,7 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         // A tiny web server that answers every request with a sample VPK.
-        let body = crate::vpk::tests::sample();
+        let body = crate::maps::vpk::tests::sample();
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = server.local_addr().unwrap().port();
         tokio::spawn(async move {

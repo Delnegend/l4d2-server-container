@@ -7,9 +7,9 @@ use std::time::Instant;
 
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::a2s;
 use crate::config::Settings;
-use crate::names::Catalog;
+use crate::maps::names::Catalog;
+use crate::server::a2s;
 
 /// Workshop titles already fetched from Steam, so each is asked for only once.
 #[derive(Debug, Default)]

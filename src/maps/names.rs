@@ -19,9 +19,9 @@ use std::time::SystemTime;
 
 use tracing::{info, warn};
 
-use crate::commands::{self as maps, Campaign};
+use super::installed::{Campaign, group, list};
+use crate::maps::vpk;
 use crate::state::AppState;
-use crate::vpk;
 
 /// Titles of the official campaigns the game's English text has no names for.
 const STOCK_TITLES: &[(u32, &str)] = &[
@@ -327,8 +327,7 @@ pub async fn init(app_state: &AppState) {
     let addons = app_state.settings.addons_dir();
     let loaded = tokio::task::spawn_blocking(move || {
         let stock = load_stock(&data_dir);
-        let custom =
-            maps::list(&addons).map_or_default(|files| maps::group(files, &HashMap::new()));
+        let custom = list(&addons).map_or_default(|files| group(files, &HashMap::new()));
         (stock, custom)
     })
     .await;
@@ -486,7 +485,7 @@ mod tests {
 
         // And the installed addons on top of them.
         let addons = Path::new(&dir).join("left4dead2").join("addons");
-        let custom = maps::group(maps::list(&addons).unwrap(), &HashMap::new());
+        let custom = group(list(&addons).unwrap(), &HashMap::new());
         let catalog = Catalog::new(stock).with_custom(custom.iter().map(custom_info).collect());
         for c in catalog.campaigns().iter().filter(|c| c.custom) {
             let names: Vec<&str> = c.chapters.iter().map(|ch| ch.name.as_str()).collect();

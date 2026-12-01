@@ -1,15 +1,13 @@
 //! Fixtures shared by the tests of the map commands.
 
-use std::fs;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::Value;
 
-use super::installed::{Campaign, CampaignFile};
 use super::loaded::{Live, Loaded};
 use super::screen::Screen;
-use crate::names::{self, CampaignInfo, Catalog};
+use crate::maps::installed::{Campaign, CampaignFile};
+use crate::maps::names::{self, CampaignInfo, Catalog};
 
 pub(super) fn campaign(n: usize, long: bool) -> Campaign {
     let title = if long {
@@ -143,40 +141,6 @@ pub(super) fn assert_within_limits(screen: &Screen, what: &str) {
             other => panic!("{what}: unexpected component type {other}"),
         }
     }
-}
-
-/// A scratch `addons/` tree that is removed when dropped.
-pub(super) struct Scratch(PathBuf);
-impl Scratch {
-    pub(super) fn new(tag: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("l4d2d-maps-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("addons/.incoming")).unwrap();
-        Self(dir)
-    }
-    pub(super) fn addons(&self) -> PathBuf {
-        self.0.join("addons")
-    }
-    pub(super) fn incoming(&self) -> PathBuf {
-        self.0.join("addons/.incoming")
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-pub(super) fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
-    use std::io::Write;
-    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let opts = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    for (name, data) in files {
-        w.start_file(*name, opts).unwrap();
-        w.write_all(data).unwrap();
-    }
-    w.finish().unwrap().into_inner()
 }
 
 /// The values of the options in a screen's first dropdown.

@@ -13,7 +13,7 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::vpk::{self, Mission};
+use crate::maps::vpk::{self, Mission};
 
 /// A locally installed custom map VPK and its metadata.
 #[derive(Debug, Clone)]
@@ -254,8 +254,8 @@ pub(super) fn is_vpk_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::Scratch;
     use super::*;
+    use crate::maps::testing::Scratch;
 
     /// A file record with only the fields grouping looks at.
     fn file(name: &str, title: Option<&str>, mission: Option<Mission>, maps: &[&str]) -> MapFile {

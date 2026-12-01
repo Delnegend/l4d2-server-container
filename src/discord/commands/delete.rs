@@ -15,12 +15,12 @@ use serenity::{
 };
 use tracing::{info, warn};
 
-use super::installed::{Campaign, list};
 use super::loaded::{Loaded, load};
 use super::screen::{Parts, button, paged, paging_buttons};
 use super::session::{Session, View, run_session};
-use crate::bot::{Context, GREEN, RED, clip};
-use crate::download::human_size;
+use crate::discord::{Context, GREEN, RED, clip};
+use crate::maps::installed::{Campaign, list};
+use crate::net::download::human_size;
 
 /// Delete an installed custom map
 #[poise::command(slash_command, rename = "delete-map")]
@@ -230,10 +230,11 @@ mod tests {
 
     use super::super::session::render;
     use super::super::testing::{
-        Scratch, assert_hides_internal_names, buttons, loaded, option_values, running,
+        assert_hides_internal_names, buttons, loaded, option_values, running,
     };
     use super::*;
-    use crate::vpk;
+    use crate::maps::testing::Scratch;
+    use crate::maps::vpk;
 
     /// Screens show no file name, Workshop ID or internal map name.
     #[test]

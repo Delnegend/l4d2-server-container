@@ -8,7 +8,7 @@ use poise::CreateReply;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
-use crate::bot::Context;
+use crate::discord::Context;
 use crate::state::{AppState, Control};
 
 /// Restart the game server (asks for force if players are connected)

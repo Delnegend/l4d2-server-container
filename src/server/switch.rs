@@ -7,8 +7,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use tokio::time::{sleep, timeout};
 use tracing::{debug, info};
 
-use crate::a2s;
-use crate::rcon;
+use crate::server::a2s;
+use crate::server::rcon;
 use crate::state::AppState;
 
 /// How long the server gets to load the new map before it is called a failure.

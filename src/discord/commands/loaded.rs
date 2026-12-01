@@ -7,12 +7,12 @@ use std::time::{Duration, SystemTime};
 use anyhow::Result;
 use tokio::time::timeout;
 
-use super::installed::{Campaign, group, list, workshop_ids};
-use crate::bot::Context;
-use crate::fetch::Fetcher;
-use crate::names::{self, CampaignInfo, Catalog};
+use crate::discord::Context;
+use crate::maps::installed::{Campaign, group, list, workshop_ids};
+use crate::maps::names::{self, CampaignInfo, Catalog};
+use crate::maps::workshop;
+use crate::net::fetch::Fetcher;
 use crate::state::AppState;
-use crate::workshop;
 
 /// Render the current server phase and player count.
 pub(super) fn status_line(app_state: &AppState) -> String {

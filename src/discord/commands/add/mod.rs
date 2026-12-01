@@ -6,13 +6,9 @@
 //! something new arrived and nobody is playing (a restart disconnects
 //! everyone, so with players on, the admin is told and left to decide).
 
-mod files;
 mod parse;
 mod report;
 mod run;
-
-#[cfg(test)]
-pub use files::{Done, add_workshop};
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -24,8 +20,8 @@ use tracing::warn;
 use super::loaded::load;
 use super::restart::{stop_for_restart, wait_until_back};
 use super::screen::{busy, done_screen};
-use crate::bot::Context;
-use crate::fetch::Fetcher;
+use crate::discord::Context;
+use crate::net::fetch::Fetcher;
 use crate::state::Phase;
 
 /// How long the form may stay open before the command gives up waiting.

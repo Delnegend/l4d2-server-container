@@ -280,7 +280,9 @@ mod tests {
     async fn live_rcon() {
         let port: u16 = std::env::var("L4D2_PORT").map_or(27015, |p| p.parse().unwrap());
         let password = std::env::var("RCON_PASSWORD").expect("set RCON_PASSWORD");
-        let (queried, _) = crate::a2s::locate(port).await.expect("no server answered");
+        let (queried, _) = crate::server::a2s::locate(port)
+            .await
+            .expect("no server answered");
         let addr = server_addr(port, queried);
         let command = std::env::var("CMD").unwrap_or_else(|_| "status".to_string());
         let output = exec(addr, &password, &command).await.unwrap();

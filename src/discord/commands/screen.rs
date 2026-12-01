@@ -5,7 +5,7 @@ use poise::CreateReply;
 use poise::serenity_prelude as serenity;
 use serenity::{ButtonStyle, CreateActionRow, CreateButton, CreateEmbed};
 
-use crate::bot::{GREEN, YELLOW, clip};
+use crate::discord::{GREEN, YELLOW, clip};
 
 /// Most options a dropdown can hold, per Discord.
 pub(super) const MENU_MAX: usize = 25;

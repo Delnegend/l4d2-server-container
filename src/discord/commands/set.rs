@@ -17,10 +17,10 @@ use serenity::{
 use super::loaded::{Live, Loaded, is_loaded};
 use super::screen::{MENU_MAX, Parts, button, paged, paging_buttons};
 use super::session::{Session, View, run_session};
-use crate::bot::{Context, GREEN, YELLOW, clip};
-use crate::names;
+use crate::discord::{Context, GREEN, YELLOW, clip};
+use crate::maps::names;
+use crate::server::switch;
 use crate::state::Phase;
-use crate::switch;
 
 /// Switch the running server to another map
 #[poise::command(slash_command, rename = "set-map")]
@@ -313,7 +313,7 @@ mod tests {
         assert_hides_internal_names, buttons, has_dropdown, loaded, option_values, running,
     };
     use super::*;
-    use crate::names;
+    use crate::maps::names;
 
     /// The dropdown numbers every chapter once; the message does not list them.
     #[test]

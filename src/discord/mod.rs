@@ -2,6 +2,8 @@
 //! bot's presence mirroring the server (map and player count). The commands
 //! themselves are in `commands/`.
 
+pub mod commands;
+
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,9 +14,9 @@ use poise::serenity_prelude as serenity;
 use tokio::sync::Mutex;
 use tracing::{debug, error, info, warn};
 
-use crate::a2s;
 use crate::config::Discord;
-use crate::names::Catalog;
+use crate::maps::names::Catalog;
+use crate::server::a2s;
 use crate::state::{AppState, Phase};
 
 /// Embed color for a healthy server.
@@ -48,7 +50,7 @@ pub async fn run(discord: Discord, app_state: Arc<AppState>) {
     let guild_id = discord.guild_id;
 
     let options = poise::FrameworkOptions {
-        commands: crate::commands::all(),
+        commands: commands::all(),
         command_check: Some(|ctx| Box::pin(check_allowed(ctx))),
         pre_command: |ctx| {
             Box::pin(async move {
@@ -121,7 +123,7 @@ fn global_commands(guild_copy_exists: bool) -> Vec<serenity::CreateCommand> {
     if !guild_copy_exists {
         contexts.insert(0, Where::Guild);
     }
-    let mut commands = crate::commands::all();
+    let mut commands = commands::all();
     for c in &mut commands {
         c.install_context = Some(vec![Install::Guild, Install::User]);
         c.interaction_context = Some(contexts.clone());

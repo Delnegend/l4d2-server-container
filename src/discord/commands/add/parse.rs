@@ -2,8 +2,8 @@
 
 use anyhow::Result;
 
-use super::files::name_from_url;
-use crate::workshop;
+use crate::maps::install::name_from_url;
+use crate::maps::workshop;
 
 /// How many lines of the Add maps box are used; later ones are rejected.
 pub(super) const MAX_LINES: usize = 25;

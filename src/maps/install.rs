@@ -7,14 +7,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 
-use crate::commands::installed::{MapFile, is_vpk_name};
-use crate::download::human_size;
-use crate::fetch::Fetcher;
-use crate::vpk;
-use crate::workshop;
+use super::installed::{MapFile, is_vpk_name};
+use crate::maps::vpk;
+use crate::maps::workshop;
+use crate::net::download::human_size;
+use crate::net::fetch::Fetcher;
 
 /// Make a download name safe to use as a file name in `addons/`.
-pub(super) fn sanitize(raw: &str) -> String {
+pub fn sanitize(raw: &str) -> String {
     let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
     let cleaned: String = base
         .chars()
@@ -35,7 +35,7 @@ pub(super) fn sanitize(raw: &str) -> String {
 }
 
 /// The last path segment of a URL, without query or fragment.
-pub(super) fn name_from_url(url: &str) -> String {
+pub fn name_from_url(url: &str) -> String {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let path = path.split("://").nth(1).unwrap_or(path);
     // Drop the host, then take the last non-empty path segment.
@@ -324,8 +324,8 @@ fn unzip_vpks(zip_path: &Path, incoming: &Path, max_bytes: u64) -> Result<Vec<(P
 /// Tests for installing files.
 #[cfg(test)]
 mod tests {
-    use super::super::super::testing::{Scratch, zip_of};
     use super::*;
+    use crate::maps::testing::{Scratch, zip_of};
 
     #[test]
     fn sanitizes_names() {
@@ -349,7 +349,7 @@ mod tests {
         let err = install_download(&s.addons(), &s.incoming(), &dl, "download.vpk", 1 << 20);
         assert!(err.unwrap_err().to_string().contains("already installed"));
 
-        let listed = crate::commands::list(&s.addons()).unwrap();
+        let listed = super::super::installed::list(&s.addons()).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].title.as_deref(), Some("Dead Before Dawn"));
     }

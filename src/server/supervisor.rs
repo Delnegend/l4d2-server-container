@@ -19,7 +19,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{sleep, timeout};
 use tracing::{error, info};
 
-use crate::a2s;
+use crate::server::a2s;
 use crate::state::{AppState, Control, Phase};
 
 /// Give up (and let the container restart policy take over) after this many

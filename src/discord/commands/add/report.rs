@@ -2,9 +2,9 @@
 
 use std::fmt::Write as _;
 
-use super::files::{Done, Outcome};
-use crate::commands::installed::MapFile;
-use crate::download::human_size;
+use crate::maps::install::{Done, Outcome};
+use crate::maps::installed::MapFile;
+use crate::net::download::human_size;
 
 /// Describe an installed campaign by its title, size and chapter count. The
 /// file name falls back in only when the addon has no title at all.

@@ -16,8 +16,8 @@ use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 
 use crate::config::{self, Mode, Settings};
-use crate::download::{self, human_size};
 use crate::log::fail;
+use crate::net::download::{self, human_size};
 use crate::state::{AppState, Phase};
 
 /// Repository hosting packaged vanilla server releases.

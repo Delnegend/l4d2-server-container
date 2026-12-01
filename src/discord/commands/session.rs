@@ -21,8 +21,8 @@ use tracing::debug;
 use super::loaded::{Live, Loaded, live, load};
 use super::screen::{Screen, busy, done_screen};
 use super::{delete, set};
-use crate::bot::{Context, clip};
-use crate::fetch::Fetcher;
+use crate::discord::{Context, clip};
+use crate::net::fetch::Fetcher;
 
 /// A message with no clicks for this long closes.
 const IDLE: Duration = Duration::from_mins(5);

@@ -12,7 +12,7 @@ use dpi_proxy::{BypassConfig, Proxy};
 use tokio::sync::OnceCell;
 use tracing::info;
 
-use crate::download::{self, TooLarge};
+use crate::net::download::{self, TooLarge};
 
 /// Builds the same request for either HTTP client.
 type Build<'a> = &'a (dyn Fn(&reqwest::Client) -> reqwest::RequestBuilder + Send + Sync);

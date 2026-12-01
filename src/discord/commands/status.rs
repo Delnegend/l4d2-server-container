@@ -7,8 +7,8 @@ use anyhow::Result;
 use poise::CreateReply;
 use poise::serenity_prelude as serenity;
 
-use crate::a2s;
-use crate::bot::{Context, GREEN, RED, YELLOW};
+use crate::discord::{Context, GREEN, RED, YELLOW};
+use crate::server::a2s;
 use crate::state::Phase;
 
 /// Format a duration in seconds for display.

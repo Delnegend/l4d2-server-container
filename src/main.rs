@@ -6,36 +6,22 @@
 //! 4. Runs the engine, restarts it when it crashes or when asked to, and
 //!    shuts it down cleanly when the container stops.
 
-/// Query the game server's status.
-mod a2s;
-/// Install and configure the server.
-mod bootstrap;
-/// Run the Discord bot.
-mod bot;
-/// The slash commands.
-mod commands;
 /// Parse and validate configuration.
 mod config;
-/// Download server assets.
-mod download;
-/// Fetch remote resources.
-mod fetch;
+/// The Discord bot and its slash commands.
+mod discord;
 /// Set up logging.
 mod log;
-/// Give maps readable names.
-mod names;
-/// Talk to the server's remote console.
-mod rcon;
+/// Map files, names and Steam Workshop.
+mod maps;
+/// Downloads and HTTP.
+mod net;
+/// The game process and talking to it.
+mod server;
+/// Install and configure the server.
+mod setup;
 /// Share application state.
 mod state;
-/// Supervise the engine process.
-mod supervisor;
-/// Move the running server to another map.
-mod switch;
-/// Read VPK archives.
-mod vpk;
-/// Manage Steam Workshop content.
-mod workshop;
 
 use std::sync::Arc;
 
@@ -81,13 +67,13 @@ async fn main() -> ExitCode {
     });
 
     if let Some(discord) = discord {
-        tokio::spawn(bot::run(discord, shared.clone()));
+        tokio::spawn(discord::run(discord, shared.clone()));
     } else {
         info!("DISCORD_TOKEN is not set; the bot is off.");
     }
 
     tokio::select! {
-        result = bootstrap::run(&shared) => {
+        result = setup::bootstrap::run(&shared) => {
             if let Err(error) = result {
                 error!("{error}");
                 return ExitCode::FAILURE;
@@ -99,7 +85,7 @@ async fn main() -> ExitCode {
         }
     }
 
-    names::init(&shared).await;
-    let code = supervisor::run(shared, control_rx, shutdown_rx).await;
+    maps::names::init(&shared).await;
+    let code = server::supervisor::run(shared, control_rx, shutdown_rx).await;
     ExitCode::from(u8::try_from(code).unwrap_or(1))
 }
