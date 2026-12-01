@@ -80,7 +80,9 @@ async fn run_workshop(
         "{prefix}Looking up {} Workshop item(s)...",
         ids.len()
     ));
-    let ids = workshop::expand(fetcher, ids).await;
+    let ids = workshop::expand(fetcher, ids)
+        .await
+        .map_err(|e| format!("Steam lookup failed: {e:#}"))?;
     let items = workshop::details(fetcher, &ids)
         .await
         .map_err(|e| format!("Steam lookup failed: {e:#}"))?;

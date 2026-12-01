@@ -4,6 +4,7 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
 
@@ -13,25 +14,52 @@ use crate::maps::workshop;
 use crate::net::download::human_size;
 use crate::net::fetch::Fetcher;
 
+/// A small stable hash of `text` (FNV-1a, 32 bits), used to keep names that
+/// differ only in characters that had to be replaced apart.
+fn fnv1a(text: &str) -> u32 {
+    text.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    })
+}
+
 /// Make a download name safe to use as a file name in `addons/`.
+///
+/// Only ASCII letters, digits and `. - _` are kept. When a character had to be
+/// replaced, `_` and 8 hex digits of a hash of the original name go before the
+/// extension, so `地图一.vpk` and `地图二.vpk` stay different files. A name
+/// that was a `.vpk` keeps that extension even if sanitizing stripped it (a
+/// file literally called `.vpk`).
 pub fn sanitize(raw: &str) -> String {
     let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    let mut replaced = false;
     let cleaned: String = base
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
                 c
             } else {
+                replaced = true;
                 '_'
             }
         })
         .collect();
-    let cleaned = cleaned.trim_start_matches('.').to_string();
+    let cleaned = cleaned.trim_start_matches('.');
     if cleaned.is_empty() {
-        "map".to_string()
-    } else {
-        cleaned
+        return "map".to_string();
     }
+    let mut name = if replaced {
+        let hash = fnv1a(base);
+        match cleaned.rsplit_once('.') {
+            Some((stem, ext)) if !stem.is_empty() => format!("{stem}_{hash:08x}.{ext}"),
+            _ => format!("{cleaned}_{hash:08x}"),
+        }
+    } else {
+        cleaned.to_string()
+    };
+    if is_vpk_name(base) && !is_vpk_name(&name) {
+        name.push_str(".vpk");
+    }
+    name
 }
 
 /// The last path segment of a URL, without query or fragment.
@@ -107,8 +135,9 @@ pub struct Outcome {
 }
 
 /// Download Workshop items as `<id>.vpk`. An installed file with the same
-/// size is left alone; a different size is replaced. One failure does not
-/// stop the others.
+/// size (and not older than Steam's last update) is left alone; otherwise it is
+/// replaced. One failure does not stop the others. Items past the run's caps
+/// (see [`workshop::limit_run`]) are reported as skipped.
 pub async fn add_workshop(
     addons: &Path,
     fetcher: &Fetcher,
@@ -117,6 +146,8 @@ pub async fn add_workshop(
     mut status: impl FnMut(String),
 ) -> Vec<Outcome> {
     let incoming = addons.join(".incoming");
+    let mut items = items;
+    workshop::limit_run(&mut items, max_bytes);
     let total = items.len();
     let mut out = Vec::new();
     for (n, item) in items.into_iter().enumerate() {
@@ -165,6 +196,12 @@ async fn install_workshop_item(
     max_bytes: u64,
     progress: impl FnMut(u64, Option<u64>),
 ) -> Result<Done> {
+    if let Some(why) = &item.skip {
+        bail!("{why}");
+    }
+    if !workshop::valid_id(&item.id) {
+        bail!("Steam gave an item id that is not a plain number");
+    }
     if item.result != 1 {
         bail!(
             "Steam has no file for it; it may be removed or private (result code {})",
@@ -186,7 +223,7 @@ async fn install_workshop_item(
     }
     let target = addons.join(format!("{}.vpk", item.id));
     let existed = match target.symlink_metadata() {
-        Ok(meta) if meta.is_file() && item.file_size > 0 && meta.len() == item.file_size => {
+        Ok(meta) if meta.is_file() && is_current(meta.len(), meta.modified().ok(), item) => {
             return Ok(Done::Current);
         }
         Ok(meta) if !meta.is_file() => {
@@ -209,7 +246,12 @@ async fn install_workshop_item(
         )
         .await?;
     let file = format!("{}.vpk", item.id);
+    let expected = item.file_size;
     let map = tokio::task::spawn_blocking(move || -> Result<MapFile> {
+        let got = fs::metadata(&part)?.len();
+        if expected > 0 && got != expected {
+            bail!("the download is incomplete");
+        }
         let summary = vpk::inspect(&part).context("the download is not a valid VPK")?;
         let meta = fs::metadata(&part)?;
         fs::rename(&part, &target)?;
@@ -228,7 +270,66 @@ async fn install_workshop_item(
     })
 }
 
-/// Install a downloaded VPK or the VPKs inside a ZIP archive.
+/// Whether the installed file is the item's current version: the size matches
+/// Steam's, and, when Steam says when the item last changed, the file was
+/// written at or after that moment.
+fn is_current(len: u64, modified: Option<SystemTime>, item: &workshop::Item) -> bool {
+    if item.file_size == 0 || len != item.file_size {
+        return false;
+    }
+    let Some(updated) = item.time_updated else {
+        return true;
+    };
+    let Some(updated_at) = SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(updated)) else {
+        return false;
+    };
+    modified.is_some_and(|m| m >= updated_at)
+}
+
+/// A staged VPK that passed inspection and is ready to move into place.
+struct Ready {
+    /// Where it is now.
+    path: PathBuf,
+    /// Its final file name in `addons/`.
+    name: String,
+    /// What the VPK contains.
+    summary: vpk::Summary,
+    /// Size in bytes.
+    size: u64,
+    /// Last write time.
+    modified: Option<SystemTime>,
+}
+
+/// Move every file into `addons/`, all or nothing: if one move fails, the
+/// ones already moved are removed again.
+fn place_all(
+    addons: &Path,
+    ready: Vec<Ready>,
+    mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<Vec<MapFile>> {
+    let mut placed: Vec<PathBuf> = Vec::new();
+    let mut installed = Vec::new();
+    for file in ready {
+        let dest = addons.join(&file.name);
+        if let Err(e) = rename(&file.path, &dest) {
+            for done in &placed {
+                let _ = fs::remove_file(done);
+            }
+            return Err(anyhow::Error::new(e).context(format!("could not install `{}`", file.name)));
+        }
+        placed.push(dest);
+        installed.push(MapFile::new(
+            file.name,
+            file.size,
+            file.modified,
+            file.summary,
+        ));
+    }
+    Ok(installed)
+}
+
+/// Install a downloaded VPK or the VPKs inside a ZIP archive. Either every
+/// file in it is installed or none is.
 fn install_download(
     addons: &Path,
     incoming: &Path,
@@ -262,20 +363,21 @@ fn install_download(
             bail!("`{name}` is already installed; delete it first to replace it");
         }
     }
-    let mut installed = Vec::new();
+    // Look at every file before moving any, so one bad VPK leaves addons/ alone.
+    let mut ready = Vec::new();
     for (path, name) in staged {
         let summary =
             vpk::inspect(&path).with_context(|| format!("`{name}` is not a valid VPK"))?;
         let meta = fs::metadata(&path)?;
-        fs::rename(&path, addons.join(&name))?;
-        installed.push(MapFile::new(
+        ready.push(Ready {
+            path,
             name,
-            meta.len(),
-            meta.modified().ok(),
             summary,
-        ));
+            size: meta.len(),
+            modified: meta.modified().ok(),
+        });
     }
-    Ok(installed)
+    place_all(addons, ready, |from, to| fs::rename(from, to))
 }
 
 /// Extract VPKs from an archive while enforcing the total size limit.
@@ -330,9 +432,211 @@ mod tests {
     #[test]
     fn sanitizes_names() {
         assert_eq!(sanitize("../../etc/passwd"), "passwd");
-        assert_eq!(sanitize("My Map (v2).vpk"), "My_Map__v2_.vpk");
+        assert_eq!(sanitize("clean_name-2.vpk"), "clean_name-2.vpk");
         assert_eq!(sanitize(".hidden.vpk"), "hidden.vpk");
         assert_eq!(sanitize(""), "map");
+    }
+
+    #[test]
+    fn non_ascii_names_stay_distinct() {
+        let one = sanitize("地图一.vpk");
+        let two = sanitize("地图二.vpk");
+        assert_ne!(one, two);
+        // "___", "_", 8 hex digits, ".vpk"
+        assert!(one.starts_with("____"), "{one}");
+        assert!(is_vpk_name(&one));
+        assert_eq!(one.len(), 3 + 1 + 8 + 4);
+        assert!(
+            one.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        );
+        // The same input always gives the same name, and the result is final.
+        assert_eq!(sanitize("地图一.vpk"), one);
+        assert_eq!(sanitize(&one), one);
+        // A name without extension, and a mixed one.
+        assert_eq!(sanitize("地图").len(), 2 + 1 + 8);
+        assert!(sanitize("map 一.zip").starts_with("map__"));
+        // Names that were already clean are not touched.
+        assert_eq!(sanitize("clean-name_1.vpk"), "clean-name_1.vpk");
+        assert_eq!(sanitize("a b.vpk").len(), "a_b".len() + 1 + 8 + 4);
+    }
+
+    #[test]
+    fn a_file_called_dot_vpk_keeps_its_extension() {
+        assert_eq!(sanitize(".vpk"), "vpk.vpk");
+        assert_eq!(sanitize(".VPK"), "VPK.vpk");
+        assert_eq!(sanitize("dir/.vpk"), "vpk.vpk");
+        // Other names that lose a dot are left without one.
+        assert_eq!(sanitize(".hidden.zip"), "hidden.zip");
+
+        let s = Scratch::new("dotvpk");
+        let dl = s.incoming().join("dl.part");
+        fs::write(&dl, zip_of(&[(".vpk", &vpk::tests::sample())])).unwrap();
+        let got = install_download(&s.addons(), &s.incoming(), &dl, "c.zip", 1 << 20).unwrap();
+        assert_eq!(got[0].file, "vpk.vpk");
+        let listed = super::super::installed::list(&s.addons()).unwrap();
+        assert_eq!(listed.len(), 1);
+    }
+
+    #[test]
+    fn zip_with_a_bad_vpk_installs_nothing() {
+        let s = Scratch::new("halfzip");
+        let dl = s.incoming().join("dl.part");
+        let good = vpk::tests::sample();
+        fs::write(
+            &dl,
+            zip_of(&[("a.vpk", &good), ("b.vpk", b"\x34\x12\xaa\x55 broken")]),
+        )
+        .unwrap();
+        let err = install_download(&s.addons(), &s.incoming(), &dl, "c.zip", 1 << 20).unwrap_err();
+        assert!(err.to_string().contains("b.vpk"), "{err:#}");
+        let left: Vec<_> = fs::read_dir(s.addons())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, vec![std::ffi::OsString::from(".incoming")]);
+
+        // Fixing the ZIP and retrying is not blocked by a leftover a.vpk.
+        fs::write(&dl, zip_of(&[("a.vpk", &good), ("b.vpk", &good)])).unwrap();
+        let got = install_download(&s.addons(), &s.incoming(), &dl, "c.zip", 1 << 20).unwrap();
+        assert_eq!(got.len(), 2);
+    }
+
+    #[test]
+    fn a_failed_move_removes_the_ones_already_moved() {
+        let s = Scratch::new("rollback");
+        let ready: Vec<Ready> = ["a.vpk", "b.vpk", "c.vpk"]
+            .iter()
+            .map(|name| {
+                let path = s.incoming().join(format!("{name}.part"));
+                fs::write(&path, vpk::tests::sample()).unwrap();
+                Ready {
+                    path,
+                    name: (*name).to_string(),
+                    summary: vpk::Summary::default(),
+                    size: 1,
+                    modified: None,
+                }
+            })
+            .collect();
+        let mut calls = 0usize;
+        let err = place_all(&s.addons(), ready, |from, to| {
+            calls += 1;
+            if calls == 3 {
+                Err(std::io::Error::other("disk full"))
+            } else {
+                fs::rename(from, to)
+            }
+        })
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("c.vpk"), "{err:#}");
+        assert!(!s.addons().join("a.vpk").exists());
+        assert!(!s.addons().join("b.vpk").exists());
+    }
+
+    #[test]
+    fn current_needs_size_and_a_fresh_enough_file() {
+        use std::time::{Duration, SystemTime};
+        let at = |secs: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+        let mut item = workshop::Item::for_test("12345678", "http://x/", 100);
+        // Size only, when Steam gives no update time.
+        assert!(is_current(100, None, &item));
+        assert!(!is_current(99, None, &item));
+        item.file_size = 0;
+        assert!(!is_current(0, None, &item));
+        item.file_size = 100;
+        // With an update time the file must be at least as new.
+        item.time_updated = Some(1000);
+        assert!(is_current(100, Some(at(1000)), &item));
+        assert!(is_current(100, Some(at(5000)), &item));
+        assert!(!is_current(100, Some(at(999)), &item));
+        assert!(!is_current(100, None, &item));
+        assert!(!is_current(101, Some(at(5000)), &item));
+    }
+
+    /// An item served by a local server, for the Workshop install path.
+    async fn workshop_install(s: &Scratch, id: &str, body: Vec<u8>, declared: u64) -> Result<Done> {
+        use std::io::Write;
+        let (url, _) = crate::net::testing::serve(move |mut c: std::net::TcpStream| {
+            crate::net::testing::read_request(&mut c);
+            let _ = c.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+            let _ = c.write_all(&body);
+        });
+        let item = workshop::Item::for_test(id, &url, declared);
+        let fetcher = Fetcher::new().unwrap();
+        install_workshop_item(
+            &s.addons(),
+            &s.incoming(),
+            &fetcher,
+            &item,
+            1 << 20,
+            |_, _| {},
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn workshop_download_must_match_the_declared_size() {
+        let s = Scratch::new("wsize");
+        let sample = vpk::tests::sample();
+        let len = u64::try_from(sample.len()).unwrap();
+
+        let err = workshop_install(&s, "12345678", sample.clone(), len + 10)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("the download is incomplete"),
+            "{err:#}"
+        );
+        assert!(!s.addons().join("12345678.vpk").exists());
+
+        let done = workshop_install(&s, "12345678", sample.clone(), len)
+            .await
+            .unwrap();
+        assert!(matches!(done, Done::Installed(_)));
+        // Size 0 means Steam did not say: no size check.
+        let done = workshop_install(&s, "23456789", sample, 0).await.unwrap();
+        assert!(matches!(done, Done::Installed(_)));
+    }
+
+    #[tokio::test]
+    async fn workshop_ids_cannot_escape_addons() {
+        let s = Scratch::new("wid");
+        for id in ["../evil", "12/34", "", "12345678901234567890123"] {
+            let err = workshop_install(&s, id, vpk::tests::sample(), 0)
+                .await
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("not a plain number"),
+                "{id}: {err:#}"
+            );
+        }
+        assert!(!s.addons().parent().unwrap().join("evil.vpk").exists());
+    }
+
+    #[tokio::test]
+    async fn skipped_items_are_not_downloaded() {
+        let s = Scratch::new("wskip");
+        let mut item = workshop::Item::for_test("12345678", "http://127.0.0.1:1/", 1);
+        item.skip = Some("too many items in one run".to_string());
+        let fetcher = Fetcher::new().unwrap();
+        let err = install_workshop_item(
+            &s.addons(),
+            &s.incoming(),
+            &fetcher,
+            &item,
+            1 << 20,
+            |_, _| {},
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.to_string(), "too many items in one run");
     }
 
     #[test]

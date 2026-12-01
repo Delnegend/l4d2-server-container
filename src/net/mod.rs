@@ -3,3 +3,5 @@
 
 pub mod download;
 pub mod fetch;
+#[cfg(test)]
+pub mod testing;

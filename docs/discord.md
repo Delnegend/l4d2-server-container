@@ -133,7 +133,7 @@ https://example.org/campaign.zip
 |---|---|---|
 | Steam Workshop link or ID | `https://steamcommunity.com/sharedfiles/filedetails/?id=3845250632`, or `3845250632` | Saved as `<id>.vpk`. |
 | Workshop collection | its link or ID | Every item in it, following collections inside collections (5 levels deep). |
-| Direct link | `https://example.org/campaign.zip` | A `.vpk`, or a `.zip` of VPKs. Kept under its own file name. |
+| Direct link | `https://example.org/campaign.zip` | A `.vpk`, or a `.zip` of VPKs. Kept under its own file name (see below). |
 
 How a batch runs:
 
@@ -155,9 +155,29 @@ For Workshop items it also installs:
 - each item's **Required items** (the panel on its Workshop page), and
 - for Workshop items titled like "Part 2/3", the other parts linked from the description.
 
-A Workshop item that is already installed with the same size is left alone, a
-different size is replaced (an update), and items Steam has removed or that
-have no download link are reported as skipped while the rest still install.
+A Workshop item that is already installed with the same size is left alone
+(when Steam says when the item last changed, the file must also have been
+saved after that, otherwise it is downloaded again), a different size is
+replaced (an update), and items Steam has removed or that have no download link
+are reported as skipped while the rest still install.
+
+**Limits on one run.** So a huge collection cannot fill the disk or tie the bot
+up, one `/add-map` run installs at most **50 Workshop items**. Anything past
+that (including required items and parts found along the way) is reported as
+skipped with the reason "too many items in one run". The items of one run may
+also add up to at most **4 times** `MAPS_MAX_SIZE_MB`; items that would go over
+are skipped with a message saying so. A collection that lists more than 500
+items is refused. Run `/add-map` again with the skipped ones to continue.
+
+**Downloads that stall.** A download that is too slow is stopped with "the
+download is too slow": after the first 30 seconds it must average at least
+32 KiB/s, and a whole download may never take longer than the larger of 10
+minutes and the size limit at 64 KiB/s. This keeps one stuck server from
+blocking every other `/add-map` and `/delete-map`. A Workshop file whose size
+does not match what Steam announced is rejected as incomplete.
+
+A ZIP with several VPKs installs all of them or none: if one is not a valid
+VPK, nothing from that ZIP is kept.
 
 **The server restarts by itself.** The game only reads its addons at startup, so
 new maps need a restart. `/add-map` does it for you as soon as something new is
@@ -172,7 +192,9 @@ does not restart when:
 **Blocked networks.** Every Steam request is tried directly first. If that
 fails, it is retried through a built-in copy of
 [dpi-proxy](https://github.com/Delnegend/dpi-proxy), which gets past ISPs that
-block Steam by inspecting traffic. Nothing to configure. When it kicks in,
+block Steam by inspecting traffic. Nothing to configure. A plain "not found"
+(HTTP 404 or 410) answer is final and is not retried, and neither is a file
+that is too large or too slow. When it kicks in,
 the log shows `INFO l4d2d::fetch: Direct request failed (...); retrying
 through dpi-proxy.` For a short time while a map download runs, it listens on
 127.0.0.1 only.
@@ -190,6 +212,10 @@ Other notes:
   remembered while the bot runs. If Steam does not answer within 10 seconds, the
   lists show without them.
 
+- File names keep only English letters, digits, `.`, `-` and `_`. When other
+  characters had to be replaced (for example Chinese), `_` and 8 letters and
+  digits derived from the original name are added before `.vpk`, so two
+  different names never end up as the same file.
 ### `/set-map`
 
 Pick a campaign (the official ones and yours, 25 a page), then a chapter from a
