@@ -112,42 +112,94 @@ impl Engine {
     }
 }
 
-/// Wait until `pid` shows up on the reaper channel, or the timeout passes.
+/// How waiting for a process to exit ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Waited {
+    /// The process exited, with an exit description.
+    Exited(String),
+    /// It was still running when the time ran out.
+    TimedOut,
+    /// A shutdown was requested while waiting (only when asked to watch for it).
+    Shutdown,
+}
+
+/// Wait until `pid` shows up on the reaper channel, or the timeout passes. With
+/// `cut_short` the wait also ends as soon as a shutdown is requested.
 async fn wait_exit(
     exits: &mut mpsc::UnboundedReceiver<Exit>,
     pid: i32,
     limit: Duration,
-) -> Option<String> {
-    timeout(limit, async {
+    shutdown: &mut watch::Receiver<bool>,
+    cut_short: bool,
+) -> Waited {
+    let exited = timeout(limit, async {
         while let Some((p, how)) = exits.recv().await {
             if p == pid {
                 return Some(how);
             }
         }
         None
-    })
-    .await
-    .ok()
-    .flatten()
+    });
+    let stop_requested = async {
+        if cut_short {
+            let _ = shutdown.wait_for(|stop| *stop).await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! {
+        result = exited => result.ok().flatten().map_or(Waited::TimedOut, Waited::Exited),
+        () = stop_requested => Waited::Shutdown,
+    }
 }
 
 /// Stop the engine: `quit` on its console, then SIGTERM, then SIGKILL.
-async fn stop(engine: &mut Engine, exits: &mut mpsc::UnboundedReceiver<Exit>) {
-    if engine.console("quit")
-        && let Some(how) = wait_exit(exits, engine.pid, Duration::from_secs(5)).await
-    {
-        info!("Server stopped ({how}).");
-        return;
+///
+/// With `cut_short` (a restart, not the container stopping) a shutdown request
+/// skips the remaining patience: the next, firmer step follows at once, so the
+/// process is still killed but the daemon is not held up for 15 seconds.
+async fn stop(
+    engine: &mut Engine,
+    exits: &mut mpsc::UnboundedReceiver<Exit>,
+    shutdown: &mut watch::Receiver<bool>,
+    cut_short: bool,
+) {
+    let wait = Duration::from_secs(5);
+    if engine.console("quit") {
+        match wait_exit(exits, engine.pid, wait, shutdown, cut_short).await {
+            Waited::Exited(how) => {
+                info!("Server stopped ({how}).");
+                return;
+            }
+            Waited::Shutdown => info!("Stop requested while restarting; not waiting for quit."),
+            Waited::TimedOut => {}
+        }
     }
     info!("Server did not quit from the console; sending SIGTERM.");
     engine.signal(Signal::SIGTERM);
-    if let Some(how) = wait_exit(exits, engine.pid, Duration::from_secs(5)).await {
-        info!("Server stopped ({how}).");
-        return;
+    match wait_exit(exits, engine.pid, wait, shutdown, cut_short).await {
+        Waited::Exited(how) => {
+            info!("Server stopped ({how}).");
+            return;
+        }
+        Waited::Shutdown => info!("Stop requested; not waiting for SIGTERM."),
+        Waited::TimedOut => info!("Server ignored SIGTERM; sending SIGKILL."),
     }
-    info!("Server ignored SIGTERM; sending SIGKILL.");
     engine.signal(Signal::SIGKILL);
-    let _ = wait_exit(exits, engine.pid, Duration::from_secs(5)).await;
+    // SIGKILL cannot be ignored, so this always waits for the exit itself.
+    let _ = wait_exit(exits, engine.pid, wait, shutdown, false).await;
+}
+
+/// Acknowledge every restart request already waiting in the queue. They asked
+/// for what has just happened, so they must not restart the fresh engine
+/// again. Returns how many there were.
+fn drain_restarts(control: &mut mpsc::Receiver<Control>) -> usize {
+    let mut drained: usize = 0;
+    while let Ok(Control::Restart { done }) = control.try_recv() {
+        let _ = done.send(());
+        drained = drained.saturating_add(1);
+    }
+    drained
 }
 
 /// Report that the server did not answer the visibility self-check.
@@ -222,6 +274,18 @@ async fn poll_status(app_state: Arc<AppState>, report_self_check: bool) {
     }
 }
 
+/// Note a crash at `now`; true when there have been too many lately.
+fn record_crash(crashes: &mut VecDeque<Instant>, now: Instant) -> bool {
+    crashes.push_back(now);
+    while crashes
+        .front()
+        .is_some_and(|t| now.saturating_duration_since(*t) > CRASH_WINDOW)
+    {
+        crashes.pop_front();
+    }
+    crashes.len() >= MAX_CRASHES
+}
+
 /// Event that ended the current engine run.
 enum Outcome {
     /// The engine exited, with an exit description.
@@ -266,9 +330,9 @@ fn print_startup(app_state: &AppState) {
     info!(
         "Extra arguments: {}",
         if s.extra_args.is_empty() {
-            "<none>"
+            "<none>".to_string()
         } else {
-            &s.extra_args
+            s.masked_extra_args()
         }
     );
 }
@@ -291,6 +355,13 @@ pub async fn run(
     let mut first_boot = true;
 
     loop {
+        // A stop that arrived while the last engine was going down (or before
+        // the first one started) must not start another one.
+        if *shutdown.borrow() {
+            app_state.set_phase(Phase::Stopping);
+            info!("Stop requested; not starting the server.");
+            return 0;
+        }
         app_state.set_phase(Phase::Starting);
         app_state.info.send_replace(None);
         let mut engine = match Engine::spawn(&app_state) {
@@ -335,26 +406,24 @@ pub async fn run(
             Outcome::Shutdown => {
                 app_state.set_phase(Phase::Stopping);
                 info!("Stop requested; shutting the server down.");
-                stop(&mut engine, &mut exits).await;
+                stop(&mut engine, &mut exits, &mut shutdown, false).await;
                 return 0;
             }
             Outcome::Restart(done) => {
                 app_state.set_phase(Phase::Restarting);
                 info!("Restart requested.");
-                stop(&mut engine, &mut exits).await;
+                stop(&mut engine, &mut exits, &mut shutdown, true).await;
                 let _ = done.send(());
+                let extra = drain_restarts(&mut control);
+                if extra > 0 {
+                    info!(
+                        "{extra} more restart request(s) were already waiting; that restart covers them."
+                    );
+                }
             }
             Outcome::Exited(how) => {
                 info!("Server exited unexpectedly ({how}).");
-                let now = Instant::now();
-                crashes.push_back(now);
-                while crashes
-                    .front()
-                    .is_some_and(|t| now.saturating_duration_since(*t) > CRASH_WINDOW)
-                {
-                    crashes.pop_front();
-                }
-                if crashes.len() >= MAX_CRASHES {
+                if record_crash(&mut crashes, Instant::now()) {
                     error!(
                         "The server exited {MAX_CRASHES} times within {} minutes; giving up.",
                         CRASH_WINDOW.as_secs() / 60
@@ -365,10 +434,65 @@ pub async fn run(
                 info!("Starting it again in {}s.", CRASH_BACKOFF.as_secs());
                 tokio::select! {
                     () = sleep(CRASH_BACKOFF) => {}
-                    Some(Control::Restart { done }) = control.recv() => { let _ = done.send(()); }
+                    Some(Control::Restart { done }) = control.recv() => {
+                        let _ = done.send(());
+                        drain_restarts(&mut control);
+                    }
                     _ = shutdown.wait_for(|stop| *stop) => return 0,
                 }
             }
         }
+    }
+}
+
+/// Tests for waiting on exits and for queued restarts.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::oneshot;
+
+    /// An exit of another process is ignored; the right one is reported.
+    #[tokio::test]
+    async fn wait_reports_the_right_exit() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (_stop_tx, mut stop) = watch::channel(false);
+        tx.send((7, "exit code 0".to_string())).unwrap();
+        tx.send((42, "exit code 3".to_string())).unwrap();
+        let got = wait_exit(&mut rx, 42, Duration::from_secs(1), &mut stop, true).await;
+        assert_eq!(got, Waited::Exited("exit code 3".into()));
+        let got = wait_exit(&mut rx, 42, Duration::from_millis(20), &mut stop, true).await;
+        assert_eq!(got, Waited::TimedOut);
+    }
+
+    /// A shutdown ends a cut-short wait at once, and is ignored otherwise.
+    #[tokio::test]
+    async fn shutdown_ends_a_cut_short_wait() {
+        let (_tx, mut rx) = mpsc::unbounded_channel::<Exit>();
+        let (stop_tx, mut stop) = watch::channel(false);
+        stop_tx.send_replace(true);
+        let started = Instant::now();
+        let got = wait_exit(&mut rx, 1, Duration::from_secs(30), &mut stop, true).await;
+        assert_eq!(got, Waited::Shutdown);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let got = wait_exit(&mut rx, 1, Duration::from_millis(20), &mut stop, false).await;
+        assert_eq!(got, Waited::TimedOut);
+    }
+
+    /// Restart requests queued behind the one just served are all answered.
+    #[tokio::test]
+    async fn queued_restarts_are_acknowledged_together() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut waiting = Vec::new();
+        for _ in 0..2 {
+            let (done, ack) = oneshot::channel();
+            tx.send(Control::Restart { done }).await.unwrap();
+            waiting.push(ack);
+        }
+        assert_eq!(drain_restarts(&mut rx), 2);
+        for ack in waiting {
+            assert_eq!(ack.await, Ok(()));
+        }
+        assert!(rx.try_recv().is_err());
+        assert_eq!(drain_restarts(&mut rx), 0);
     }
 }

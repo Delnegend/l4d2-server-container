@@ -33,6 +33,16 @@ use tracing::{error, info};
 use crate::config::Settings;
 use crate::state::AppState;
 
+/// Leave immediately, for a second stop signal. Returning from `main` would
+/// wait for work running on blocking threads (such as unpacking the server
+/// files), which is exactly what the second signal is meant to cut short. As
+/// PID 1 of the container, exiting also takes the game server down with it.
+#[allow(clippy::exit, reason = "a second stop signal must end the process now")]
+fn force_exit() -> ! {
+    error!("Second stop signal; exiting now.");
+    std::process::exit(130)
+}
+
 /// Start the daemon and run until shutdown.
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -63,7 +73,14 @@ async fn main() -> ExitCode {
             _ = term.recv() => {}
             _ = int.recv() => {}
         }
+        info!("Stop signal received; shutting down. Send it again to exit at once.");
         let _ = shutdown_tx.send(true);
+        // Keep listening: a second signal means "now", whatever is still busy.
+        tokio::select! {
+            _ = term.recv() => {}
+            _ = int.recv() => {}
+        }
+        force_exit();
     });
 
     if let Some(discord) = discord {
@@ -85,7 +102,13 @@ async fn main() -> ExitCode {
         }
     }
 
-    maps::names::init(&shared).await;
+    tokio::select! {
+        () = maps::names::init(&shared) => {}
+        _ = shutdown_rx.wait_for(|stop| *stop) => {
+            info!("Stop requested while reading map names; exiting.");
+            return ExitCode::SUCCESS;
+        }
+    }
     let code = server::supervisor::run(shared, control_rx, shutdown_rx).await;
     ExitCode::from(u8::try_from(code).unwrap_or(1))
 }

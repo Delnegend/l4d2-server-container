@@ -16,13 +16,13 @@ Copy `.env.example` to `.env` and edit it. Compose passes each of these through.
 | `PORT` | `27015` | `-port` |
 | `STEAM_PORT` | `26901` | `-sport` |
 | `SERVER_NAME` | `Left 4 Dead 2 Dedicated Server` | `hostname` |
-| `RCON_PASSWORD` | `ChangeThisRcon123` | `rcon_password`. Change it. The Discord map switcher logs in to the server's remote console with this same value, so it keeps working whatever you set. |
+| `RCON_PASSWORD` | random, new on every start | `rcon_password`. When unset, `l4d2d` makes up a 24-character password for that run and logs one line saying so; the Discord map switcher uses it automatically. Set it only if you want to use the remote console from outside. An empty value, or one with a double quote or line break, stops the server from starting. The example passwords from older versions of this project (`ChangeMeRcon123`, `ChangeThisRconPassword123`, `ChangeThisRcon123`) are accepted but logged as a warning: change them. |
 | `SERVER_PASSWORD` | `""` | `sv_password`. Leave empty; see below. |
 | `DEFAULT_MAP` | `c1m1_hotel` | `+map` |
 | `STEAM_GROUP_ID` | `""` | `sv_steamgroup`. Numeric ID, **not** the group URL. Empty disables group advertising. |
 | `STEAM_GROUP_EXCLUSIVE` | `0` | `sv_steamgroup_exclusive`. `1` hides the server until a player joins it from a lobby. |
-| `SV_CONSISTENCY` | `0` | `sv_consistency`. Must stay `0` for more than four survivors. |
-| `SV_PURE` | `0` | `sv_pure` |
+| `SV_CONSISTENCY` | `0` | `sv_consistency`: `0` or `1`. Must stay `0` for more than four survivors. |
+| `SV_PURE` | `0` | `sv_pure`: `-1`, `0`, `1` or `2`. |
 | `ADMIN_USERS` | `""` | Comma-separated SteamIDs granted root admin in SourceMod (e.g. `STEAM_1:0:12345678, 76561198012345678`). |
 | `BLOCK_NO_STEAM_LOGON` | `1` | Loads the plugin that stops the engine dropping players with "No Steam logon". `0` leaves it unlinked; SourceMod modes only, `vanilla` never loads plugins. |
 | `EXTRA_ARGS` | `""` | Appended to the `srcds_run` command line. Certain flags are rejected at startup; see [troubleshooting.md](troubleshooting.md#rejected-flags). |
@@ -31,6 +31,15 @@ Copy `.env.example` to `.env` and edit it. Compose passes each of these through.
 | `DISCORD_GUILD_ID` | `""` | Discord server ID that gets its own instant copy of the slash commands. Empty: they work in every server the bot is in. DMs with the bot work either way. |
 | `MAPS_MAX_SIZE_MB` | `4096` | Largest file `/add-map` will download, and the most a ZIP may unpack to. |
 | `RUST_LOG` | `""` | How much `l4d2d` logs, in the [`tracing` filter format](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html). Empty (or invalid) keeps the default, `warn,l4d2d=info`: this program at `info`, libraries at `warn`. `error` is quiet, `info` also shows the Discord library's connection lines. Does not affect the game server's own output. |
+
+Text values that end up inside `server.cfg` (`SERVER_NAME`, `RCON_PASSWORD`,
+`SERVER_PASSWORD`, `STEAM_GROUP_ID`, `STEAM_GROUP_EXCLUSIVE`) must not contain a
+double quote or a line break; the server refuses to start and names the
+variable. `server.cfg` is written readable by its owner only, since it holds the
+passwords. `PORT` must be 1 to 65535. In `EXTRA_ARGS`, the checks for the
+rejected flags look at the arguments after quotes are removed, and the value
+after `+rcon_password` or `+sv_password` is hidden (`***`) wherever
+`l4d2d` logs the arguments.
 
 ### Admin users
 

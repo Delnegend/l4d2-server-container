@@ -22,7 +22,9 @@ services:
       - STEAM_PORT=${STEAM_PORT:-26901}
       - SERVER_MODE=${SERVER_MODE:-8players}
       - SERVER_NAME=${SERVER_NAME:-Left 4 Dead 2 Dedicated Server}
-      - RCON_PASSWORD=${RCON_PASSWORD:-ChangeThisRconPassword123}
+      # No default on purpose: with RCON_PASSWORD unset, l4d2d picks a random
+      # password for each run. A bare name passes the value on only when set.
+      - RCON_PASSWORD
       - SERVER_PASSWORD=${SERVER_PASSWORD:-}
       - DEFAULT_MAP=${DEFAULT_MAP:-c1m1_hotel}
       - STEAM_GROUP_ID=${STEAM_GROUP_ID:-}
