@@ -409,12 +409,8 @@ pub async fn wait_until_back(app_state: &AppState) -> String {
 
 /// Browse, add and delete custom maps with buttons and menus
 #[poise::command(slash_command)]
-async fn maps(
-    ctx: Context<'_>,
-    #[description = "A .vpk or .zip file to install right away (for links, use the Add button)"]
-    file: Option<serenity::Attachment>,
-) -> Result<()> {
-    crate::maps_panel::open(ctx, file).await
+async fn maps(ctx: Context<'_>) -> Result<()> {
+    crate::maps_panel::open(ctx).await
 }
 
 /// Cut `s` to at most `max` bytes without splitting a character.

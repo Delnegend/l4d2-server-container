@@ -412,7 +412,10 @@ fn confirm_restart_screen(players: u8, id: &str) -> Parts {
 // Adding maps
 // ---------------------------------------------------------------------------
 
-/// A direct download or one or more Workshop IDs.
+/// How many lines of the Add maps box are used; later ones are rejected.
+const MAX_LINES: usize = 25;
+
+/// What a line of the Add maps box can be: a direct download or Workshop IDs.
 enum Source {
     /// A direct download, with a file name to fall back on.
     Direct {
@@ -425,9 +428,9 @@ enum Source {
     Workshop(Vec<String>),
 }
 
-/// Parse a user-provided download URL or Workshop reference.
-fn parse_source(raw: &str) -> Result<Source, &'static str> {
-    let s = raw.trim();
+/// Parse one line: a download URL or a Workshop link or ID.
+fn parse_line(line: &str) -> Result<Source, &'static str> {
+    let s = line.trim();
     if s.starts_with("https://") || s.starts_with("http://") {
         let host = s
             .split("://")
@@ -444,11 +447,58 @@ fn parse_source(raw: &str) -> Result<Source, &'static str> {
     }
     let ids = workshop::extract_ids(s);
     if ids.is_empty() {
-        return Err(
-            "Give a Steam Workshop link or ID (items or collections), or a direct https:// link to a .vpk or .zip.",
-        );
+        return Err("not a Steam Workshop link or ID, or an http(s) link to a .vpk or .zip");
     }
     Ok(Source::Workshop(ids))
+}
+
+/// Everything the Add maps box asked for.
+#[derive(Default)]
+struct Plan {
+    /// Direct downloads as (URL, suggested file name), in the order given.
+    direct: Vec<(String, String)>,
+    /// Workshop IDs from every Workshop line, merged so that items two lines
+    /// share (or require) are only fetched once.
+    workshop: Vec<String>,
+    /// Lines that are neither, each with the reason.
+    rejected: Vec<(String, &'static str)>,
+}
+
+impl Plan {
+    /// Whether nothing at all was entered.
+    const fn is_empty(&self) -> bool {
+        self.direct.is_empty() && self.workshop.is_empty() && self.rejected.is_empty()
+    }
+}
+
+/// Split the text of the Add maps box into a plan: one link or ID per line,
+/// blank lines ignored, repeats dropped, and at most [`MAX_LINES`] lines used.
+fn parse_sources(raw: &str) -> Plan {
+    let mut plan = Plan::default();
+    let lines = raw.lines().map(str::trim).filter(|l| !l.is_empty());
+    for (n, line) in lines.enumerate() {
+        if n >= MAX_LINES {
+            plan.rejected
+                .push((line.to_string(), "beyond the first 25 lines"));
+            continue;
+        }
+        match parse_line(line) {
+            Ok(Source::Direct { url, hint }) => {
+                if !plan.direct.iter().any(|(known, _)| *known == url) {
+                    plan.direct.push((url, hint));
+                }
+            }
+            Ok(Source::Workshop(ids)) => {
+                for id in ids {
+                    if !plan.workshop.contains(&id) {
+                        plan.workshop.push(id);
+                    }
+                }
+            }
+            Err(why) => plan.rejected.push((line.to_string(), why)),
+        }
+    }
+    plan
 }
 
 /// Describe an installed VPK and its first chapter.
@@ -469,9 +519,38 @@ fn describe(m: &maps::MapFile) -> String {
     line
 }
 
-/// Render the result of each requested installation.
+/// Count the outcomes by kind, as one line like "2 installed, 1 skipped".
+fn summary(outcomes: &[maps::Outcome]) -> String {
+    let (mut installed, mut updated, mut current, mut skipped) = (0usize, 0usize, 0usize, 0usize);
+    for o in outcomes {
+        let counter = match &o.result {
+            Ok(maps::Done::Installed(_)) => &mut installed,
+            Ok(maps::Done::Updated(_)) => &mut updated,
+            Ok(maps::Done::Current) => &mut current,
+            Err(_) => &mut skipped,
+        };
+        *counter = counter.saturating_add(1);
+    }
+    [
+        (installed, "installed"),
+        (updated, "updated"),
+        (current, "already up to date"),
+        (skipped, "skipped"),
+    ]
+    .iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, what)| format!("{count} {what}"))
+    .collect::<Vec<_>>()
+    .join(", ")
+}
+
+/// Render the result of each requested installation, with a count on top
+/// when there were several.
 fn render_outcomes(outcomes: &[maps::Outcome]) -> String {
     let mut text = String::new();
+    if outcomes.len() > 1 {
+        let _ = write!(text, "**{}**\n\n", summary(outcomes));
+    }
     for o in outcomes {
         let line = match &o.result {
             Ok(maps::Done::Installed(m)) => format!("Installed {}", describe(m)),
@@ -494,66 +573,125 @@ fn changed_any(outcomes: &[maps::Outcome]) -> bool {
     })
 }
 
-/// Do the download(s) for `source`, reporting progress text on `tx`.
-async fn run_add(
-    source: Source,
+/// Progress prefix like "(2/3) " when a plan has several steps.
+fn step_prefix(step: usize, steps: usize) -> String {
+    if steps > 1 {
+        format!("({step}/{steps}) ")
+    } else {
+        String::new()
+    }
+}
+
+/// Download one direct link, reporting progress text on `tx`.
+async fn run_direct(
+    (url, hint): &(String, String),
+    prefix: &str,
+    fetcher: &Fetcher,
+    addons: &std::path::Path,
+    max: u64,
+    tx: &watch::Sender<String>,
+) -> Vec<maps::Outcome> {
+    let name = maps::sanitize(hint);
+    let installed = maps::add(addons, fetcher, url, hint, max, |done, total| {
+        tx.send_replace(match total {
+            Some(t) if t > 0 => format!(
+                "{prefix}Downloading `{name}`: {} of {} ({}%)",
+                human_size(done),
+                human_size(t),
+                u128::from(done)
+                    .saturating_mul(100)
+                    .checked_div(u128::from(t))
+                    .unwrap_or_default()
+            ),
+            _ => format!("{prefix}Downloading `{name}`: {}", human_size(done)),
+        });
+    })
+    .await;
+    match installed {
+        Ok(files) => files
+            .into_iter()
+            .map(|m| maps::Outcome {
+                label: m.file.clone(),
+                result: Ok(maps::Done::Installed(m)),
+            })
+            .collect(),
+        Err(e) => vec![maps::Outcome {
+            label: format!("`{name}`"),
+            result: Err(format!("{e:#}")),
+        }],
+    }
+}
+
+/// Look up Workshop items (collections expanded, required items added), then
+/// download them. `Err` means the lookup itself failed.
+async fn run_workshop(
+    ids: &[String],
+    prefix: &str,
     fetcher: &Fetcher,
     addons: &std::path::Path,
     max: u64,
     tx: &watch::Sender<String>,
 ) -> Result<Vec<maps::Outcome>, String> {
-    match source {
-        Source::Direct { url, hint } => {
-            let name = maps::sanitize(&hint);
-            let installed = maps::add(addons, fetcher, &url, &hint, max, |done, total| {
-                tx.send_replace(match total {
-                    Some(t) if t > 0 => format!(
-                        "Downloading `{name}`: {} of {} ({}%)",
-                        human_size(done),
-                        human_size(t),
-                        u128::from(done)
-                            .saturating_mul(100)
-                            .checked_div(u128::from(t))
-                            .unwrap_or_default()
-                    ),
-                    _ => format!("Downloading `{name}`: {}", human_size(done)),
-                });
-            })
-            .await;
-            Ok(match installed {
-                Ok(files) => files
-                    .into_iter()
-                    .map(|m| maps::Outcome {
-                        label: m.file.clone(),
-                        result: Ok(maps::Done::Installed(m)),
-                    })
-                    .collect(),
-                Err(e) => vec![maps::Outcome {
-                    label: name,
-                    result: Err(format!("{e:#}")),
-                }],
-            })
-        }
-        Source::Workshop(ids) => {
-            tx.send_replace(format!("Looking up {} Workshop item(s)...", ids.len()));
-            let ids = workshop::expand(fetcher, &ids).await;
-            let items = workshop::details(fetcher, &ids)
-                .await
-                .map_err(|e| format!("Steam Workshop lookup failed: {e:#}"))?;
-            if items.is_empty() {
-                return Err("Steam returned no items for that link or ID.".to_string());
-            }
-            let items = workshop::with_required(fetcher, items, |note| {
-                tx.send_replace(note);
-            })
-            .await
-            .map_err(|e| format!("Checking required Workshop items failed: {e:#}"))?;
-            Ok(maps::add_workshop(addons, fetcher, items, max, |note| {
-                tx.send_replace(note);
-            })
-            .await)
+    tx.send_replace(format!(
+        "{prefix}Looking up {} Workshop item(s)...",
+        ids.len()
+    ));
+    let ids = workshop::expand(fetcher, ids).await;
+    let items = workshop::details(fetcher, &ids)
+        .await
+        .map_err(|e| format!("Steam lookup failed: {e:#}"))?;
+    if items.is_empty() {
+        return Err("Steam returned no items for those links or IDs.".to_string());
+    }
+    let items = workshop::with_required(fetcher, items, |note| {
+        tx.send_replace(format!("{prefix}{note}"));
+    })
+    .await
+    .map_err(|e| format!("checking required items failed: {e:#}"))?;
+    Ok(maps::add_workshop(addons, fetcher, items, max, |note| {
+        tx.send_replace(format!("{prefix}{note}"));
+    })
+    .await)
+}
+
+/// Carry out a plan: the Workshop batch first, then each direct link, then
+/// report the rejected lines. One failure does not stop the rest.
+async fn run_plan(
+    plan: Plan,
+    fetcher: &Fetcher,
+    addons: &std::path::Path,
+    max: u64,
+    tx: &watch::Sender<String>,
+) -> Vec<maps::Outcome> {
+    let steps = plan
+        .direct
+        .len()
+        .saturating_add(usize::from(!plan.workshop.is_empty()));
+    let mut step = 0usize;
+    let mut outcomes = Vec::new();
+    if !plan.workshop.is_empty() {
+        step = step.saturating_add(1);
+        let prefix = step_prefix(step, steps);
+        match run_workshop(&plan.workshop, &prefix, fetcher, addons, max, tx).await {
+            Ok(found) => outcomes.extend(found),
+            Err(why) => outcomes.push(maps::Outcome {
+                label: "Steam Workshop".to_string(),
+                result: Err(why),
+            }),
         }
     }
+    for direct in &plan.direct {
+        step = step.saturating_add(1);
+        let prefix = step_prefix(step, steps);
+        outcomes.extend(run_direct(direct, &prefix, fetcher, addons, max, tx).await);
+    }
+    for (line, why) in plan.rejected {
+        outcomes.push(maps::Outcome {
+            label: format!("`{}`", clip(&line, 60)),
+            result: Err(why.to_string()),
+        });
+    }
+    outcomes
 }
 
 /// Run an install while keeping the panel's progress text fresh. Returns the
@@ -562,7 +700,7 @@ async fn install(
     ctx: Context<'_>,
     reply: &poise::ReplyHandle<'_>,
     fetcher: &Fetcher,
-    source: Source,
+    plan: Plan,
 ) -> (String, bool) {
     let data = ctx.data();
     let Ok(_guard) = data.maps_lock.try_lock() else {
@@ -574,12 +712,12 @@ async fn install(
     let (tx, rx) = watch::channel(String::from("Working..."));
     let addons = data.app_state.settings.addons_dir();
     let max = data.app_state.settings.maps_max_bytes;
-    let job = run_add(source, fetcher, &addons, max, &tx);
+    let job = run_plan(plan, fetcher, &addons, max, &tx);
     tokio::pin!(job);
     let mut tick = tokio::time::interval(Duration::from_secs(4));
-    let result = loop {
+    let outcomes = loop {
         tokio::select! {
-            r = &mut job => break r,
+            done = &mut job => break done,
             _ = tick.tick() => {
                 // Progress is best-effort; a failed edit must not stop the download.
                 let text = rx.borrow().clone();
@@ -587,21 +725,16 @@ async fn install(
             }
         }
     };
-    match result {
-        Ok(outcomes) => {
-            for o in &outcomes {
-                match &o.result {
-                    Ok(maps::Done::Installed(m) | maps::Done::Updated(m)) => {
-                        info!("Installed {} ({})", m.file, o.label);
-                    }
-                    Ok(maps::Done::Current) => {}
-                    Err(why) => info!("Skipped {}: {why}", o.label),
-                }
+    for o in &outcomes {
+        match &o.result {
+            Ok(maps::Done::Installed(m) | maps::Done::Updated(m)) => {
+                info!("Installed {} ({})", m.file, o.label);
             }
-            (render_outcomes(&outcomes), changed_any(&outcomes))
+            Ok(maps::Done::Current) => {}
+            Err(why) => info!("Skipped {}: {why}", o.label),
         }
-        Err(why) => (why, false),
     }
+    (render_outcomes(&outcomes), changed_any(&outcomes))
 }
 
 // ---------------------------------------------------------------------------
@@ -811,11 +944,11 @@ impl Session<'_> {
     async fn add_box(&self, press: &serenity::ComponentInteraction) -> Result<()> {
         let field = serenity::CreateInputText::new(
             serenity::InputTextStyle::Paragraph,
-            "Workshop link or ID, or a direct link",
+            "Links or Workshop IDs, one per line",
             "source",
         )
-        .placeholder("https://steamcommunity.com/sharedfiles/filedetails/?id=...")
-        .max_length(1000)
+        .placeholder("https://steamcommunity.com/sharedfiles/filedetails/?id=...\nhttps://example.org/campaign.zip")
+        .max_length(4000)
         .required(true);
         let modal = serenity::CreateModal::new(modal_id(&self.id), "Add maps")
             .components(vec![serenity::CreateActionRow::InputText(field)]);
@@ -828,15 +961,18 @@ impl Session<'_> {
     /// Install what was typed into the Add maps box.
     async fn submit(&mut self, raw: &str) -> Result<()> {
         self.panel.notice = None;
-        match parse_source(raw) {
-            Err(why) => self.panel.notice = Some(why.to_string()),
-            Ok(source) => {
-                let (notice, changed) = install(self.ctx, &self.reply, &self.fetcher, source).await;
-                self.panel.notice = Some(notice);
-                self.panel.restart_pending |= changed;
-                self.show("Refreshing...").await;
-                self.reload().await?;
-            }
+        let plan = parse_sources(raw);
+        if plan.is_empty() {
+            self.panel.notice = Some(
+                "Paste at least one Steam Workshop link or ID, or a direct link to a .vpk or .zip, one per line."
+                    .to_string(),
+            );
+        } else {
+            let (notice, changed) = install(self.ctx, &self.reply, &self.fetcher, plan).await;
+            self.panel.notice = Some(notice);
+            self.panel.restart_pending |= changed;
+            self.show("Refreshing...").await;
+            self.reload().await?;
         }
         self.view = View::List;
         Ok(())
@@ -918,7 +1054,7 @@ impl Session<'_> {
 ///
 /// # Errors
 /// Returns an error if Discord interaction or the initial map scan fails.
-pub async fn open(ctx: Context<'_>, file: Option<serenity::Attachment>) -> Result<()> {
+pub async fn open(ctx: Context<'_>) -> Result<()> {
     // The first reply may take a while (VPK scan, Steam titles).
     ctx.defer_ephemeral().await?;
     let id = ctx.id().to_string();
@@ -938,15 +1074,6 @@ pub async fn open(ctx: Context<'_>, file: Option<serenity::Attachment>) -> Resul
     let (inputs_tx, inputs_rx) = mpsc::unbounded_channel();
     let listener = listen(ctx.serenity_context(), ctx.author().id, &id, inputs_tx);
     let result = async {
-        if let Some(file) = file {
-            let source = Source::Direct {
-                url: file.url.clone(),
-                hint: file.filename.clone(),
-            };
-            let (notice, changed) = install(ctx, &session.reply, &session.fetcher, source).await;
-            session.panel.notice = Some(notice);
-            session.panel.restart_pending |= changed;
-        }
         session.show("Loading custom maps...").await;
         session.reload().await?;
         session.run(inputs_rx).await
@@ -1288,28 +1415,158 @@ mod tests {
         }
     }
 
+    /// One line, one source: Workshop links and bare IDs, or a direct link.
     #[test]
-    fn sources() {
-        match parse_source("https://steamcommunity.com/sharedfiles/filedetails/?id=3079158071") {
-            Ok(Source::Workshop(ids)) => assert_eq!(ids, vec!["3079158071"]),
-            _ => panic!("workshop link not recognised"),
-        }
-        match parse_source(" 12345678 23456789 ") {
-            Ok(Source::Workshop(ids)) => assert_eq!(ids.len(), 2),
-            _ => panic!("bare IDs not recognised"),
-        }
-        match parse_source("https://cdn.example.org/maps/dbd2.zip?x=1") {
-            Ok(Source::Direct { url, hint }) => {
-                assert_eq!(url, "https://cdn.example.org/maps/dbd2.zip?x=1");
-                assert_eq!(hint, "dbd2.zip");
-            }
-            _ => panic!("direct link not recognised"),
-        }
+    fn a_single_line_is_one_source() {
+        let workshop =
+            parse_sources("https://steamcommunity.com/sharedfiles/filedetails/?id=3079158071");
+        assert_eq!(workshop.workshop, vec!["3079158071"]);
+        assert!(workshop.direct.is_empty() && workshop.rejected.is_empty());
+
+        let direct = parse_sources("https://cdn.example.org/maps/dbd2.zip?x=1");
+        assert_eq!(
+            direct.direct,
+            vec![(
+                "https://cdn.example.org/maps/dbd2.zip?x=1".to_string(),
+                "dbd2.zip".to_string()
+            )]
+        );
+        assert_eq!(direct.workshop.len(), 0);
+
         // A look-alike host is a direct link, not Workshop.
-        assert!(matches!(
-            parse_source("https://steamcommunity.com.evil.example/x?id=12345678"),
-            Ok(Source::Direct { .. })
+        let lookalike = parse_sources("https://steamcommunity.com.evil.example/x?id=12345678");
+        assert_eq!(lookalike.direct.len(), 1);
+        assert_eq!(lookalike.workshop.len(), 0);
+    }
+
+    /// Several lines mix Workshop and direct sources; blanks and repeats vanish.
+    #[test]
+    fn several_lines_are_several_sources() {
+        let plan = parse_sources(
+            "https://steamcommunity.com/sharedfiles/filedetails/?id=3845250632\r\n\
+             \r\n\
+             12345678\n\
+             https://x.org/a.zip\n\
+             \x20  https://x.org/b.vpk  \n\
+             12345678\n\
+             https://x.org/a.zip\n\
+             https://steamcommunity.com/workshop/filedetails/?id=3845250632\n",
+        );
+        // Workshop lines merge into one batch, in order, without repeats.
+        assert_eq!(plan.workshop, vec!["3845250632", "12345678"]);
+        let names: Vec<&str> = plan.direct.iter().map(|(_, hint)| hint.as_str()).collect();
+        assert_eq!(names, ["a.zip", "b.vpk"]);
+        assert_eq!(plan.rejected.len(), 0);
+    }
+
+    /// A bad line is reported by itself and does not spoil the good ones.
+    #[test]
+    fn a_bad_line_is_rejected_alone() {
+        let plan = parse_sources("hello there\n12345678\nftp://x.org/a.zip");
+        assert_eq!(plan.workshop, vec!["12345678"]);
+        let bad: Vec<&str> = plan
+            .rejected
+            .iter()
+            .map(|(line, _)| line.as_str())
+            .collect();
+        assert_eq!(bad, ["hello there", "ftp://x.org/a.zip"]);
+        assert!(!plan.is_empty());
+        assert!(parse_sources("  \n\r\n \t").is_empty());
+        assert!(parse_sources("").is_empty());
+    }
+
+    /// Only the first lines count, so a giant paste cannot queue endless downloads.
+    #[test]
+    fn long_pastes_are_capped() {
+        let lines: Vec<String> = (0..MAX_LINES + 5)
+            .map(|n| format!("1000000{n:02}"))
+            .collect();
+        let plan = parse_sources(&lines.join("\n"));
+        assert_eq!(plan.workshop.len(), MAX_LINES);
+        assert_eq!(plan.rejected.len(), 5);
+        assert!(
+            plan.rejected
+                .iter()
+                .all(|(_, why)| why.contains("first 25"))
+        );
+    }
+
+    /// The result of a batch starts with a count; a single result has none.
+    #[test]
+    fn outcomes_are_counted() {
+        let skipped = |why: &str| maps::Outcome {
+            label: "x".into(),
+            result: Err(why.into()),
+        };
+        let current = || maps::Outcome {
+            label: "y".into(),
+            result: Ok(maps::Done::Current),
+        };
+        let one = render_outcomes(&[skipped("boom")]);
+        assert_eq!(one, "Skipped x: boom\n");
+        let many = render_outcomes(&[current(), skipped("a"), skipped("b"), current(), current()]);
+        assert!(
+            many.starts_with("**3 already up to date, 2 skipped**\n\n"),
+            "{many}"
+        );
+        assert_eq!(summary(&[]), "");
+        assert!(!changed_any(&[current(), skipped("a")]));
+    }
+
+    /// Several sources in one batch, against the real Steam and a local server:
+    /// `cargo test live_plan -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore = "downloads a 63 MB Workshop item from the real Steam"]
+    async fn live_plan() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // A tiny web server that answers every request with a sample VPK.
+        let body = crate::vpk::tests::sample();
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = server.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut conn, _)) = server.accept().await {
+                let body = body.clone();
+                tokio::spawn(async move {
+                    let mut request = [0u8; 2048];
+                    let _ = conn.read(&mut request).await;
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = conn.write_all(head.as_bytes()).await;
+                    let _ = conn.write_all(&body).await;
+                });
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("l4d2d-plan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let plan = parse_sources(&format!(
+            "3845250632\nhttp://127.0.0.1:{port}/local_test.vpk\nnonsense\n3845250632\n"
         ));
-        assert!(parse_source("hello").is_err());
+        let (tx, rx) = watch::channel(String::new());
+        let outcomes = run_plan(plan, &Fetcher::new().unwrap(), &dir, 1 << 30, &tx).await;
+        println!("last progress: {}", rx.borrow().as_str());
+        println!("{}", render_outcomes(&outcomes));
+
+        assert_eq!(
+            outcomes.len(),
+            3,
+            "one Workshop item, one direct link, one rejected line"
+        );
+        assert!(
+            matches!(outcomes[0].result, Ok(maps::Done::Installed(_))),
+            "Workshop item"
+        );
+        assert!(
+            matches!(outcomes[1].result, Ok(maps::Done::Installed(_))),
+            "direct link"
+        );
+        assert!(outcomes[2].result.is_err(), "the nonsense line");
+        assert!(dir.join("3845250632.vpk").is_file());
+        assert!(dir.join("local_test.vpk").is_file());
+        assert!(changed_any(&outcomes));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
