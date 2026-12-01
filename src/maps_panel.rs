@@ -18,15 +18,16 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use futures_util::StreamExt as _;
 use poise::CreateReply;
 use poise::serenity_prelude as serenity;
 use serenity::{
     ButtonStyle, CreateActionRow, CreateButton, CreateEmbed, CreateEmbedFooter, CreateSelectMenu,
     CreateSelectMenuKind, CreateSelectMenuOption,
 };
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::time::timeout;
-use tracing::info;
+use tracing::{debug, info};
 
 use crate::bot::{Context, GREEN, RED, YELLOW, clip, stop_for_restart, wait_until_back};
 use crate::download::human_size;
@@ -41,9 +42,6 @@ const PAGE_SIZE: usize = 6;
 const IDLE: Duration = Duration::from_mins(5);
 /// Discord lets the original response be edited for 15 minutes.
 const LIFETIME: Duration = Duration::from_mins(14);
-/// How long the Add modal may stay open.
-const MODAL_WAIT: Duration = Duration::from_mins(3);
-
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
@@ -610,58 +608,310 @@ async fn install(
 // The command
 // ---------------------------------------------------------------------------
 
-/// Which button or menu a click came from, without the panel's id prefix.
-fn action_of<'a>(prefix: &str, custom_id: &'a str) -> Option<&'a str> {
-    custom_id.strip_prefix(prefix)
+/// The id of the Add maps box, which is also how its submission is recognised.
+fn modal_id(id: &str) -> String {
+    format!("{id}:modal")
 }
 
-/// Acknowledge a component interaction without changing the message.
-async fn ack(ctx: Context<'_>, i: &serenity::ComponentInteraction) {
-    let _ = i
-        .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
-        .await;
+/// Split a button or menu id into the screen it was drawn on and its action.
+/// Ids look like `<panel>:<screen>:<action>`; other panels' ids give `None`.
+fn parse_click<'a>(prefix: &str, custom_id: &'a str) -> Option<(u64, &'a str)> {
+    let (screen, action) = custom_id.strip_prefix(prefix)?.split_once(':')?;
+    Some((screen.parse().ok()?, action))
 }
 
-/// Prompt for a map source and install it when supplied.
-async fn add_from_modal(
-    ctx: Context<'_>,
-    i: &serenity::ComponentInteraction,
-    reply: &poise::ReplyHandle<'_>,
-    fetcher: &Fetcher,
-    addons: &std::path::Path,
-    panel: &mut Panel,
-) -> Result<bool> {
-    let modal = serenity::CreateQuickModal::new("Add maps")
-        .timeout(MODAL_WAIT)
-        .field(
-            serenity::CreateInputText::new(
-                serenity::InputTextStyle::Paragraph,
-                "Workshop link or ID, or a direct link",
-                "",
-            )
-            .placeholder("https://steamcommunity.com/sharedfiles/filedetails/?id=...")
-            .max_length(1000)
-            .required(true),
-        );
-    let Some(answer) = i.quick_modal(ctx.serenity_context(), modal).await? else {
-        return Ok(false);
-    };
-    let _ = answer
-        .interaction
-        .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
-        .await;
-    let raw = answer.inputs.first().map_or("", String::as_str);
-    match parse_source(raw) {
-        Err(why) => panel.notice = Some(why.to_string()),
-        Ok(source) => {
-            let (notice, changed) = install(ctx, reply, fetcher, source).await;
-            panel.notice = Some(notice);
-            panel.restart_pending |= changed;
-            reply.edit(ctx, busy("Refreshing...").reply()).await?;
-            panel.reload(fetcher, addons.to_path_buf()).await?;
+/// What the admin did on the panel, passed from the listener to the loop.
+enum Input {
+    /// A button press or dropdown choice.
+    Click {
+        /// The screen it was made on. Anything but the current one is stale.
+        screen: u64,
+        /// Which control it was (`pick`, `refresh`, ...).
+        action: String,
+        /// The campaign chosen in the dropdown, if that is what this was.
+        picked: Option<usize>,
+        /// The click itself, needed to open the Add maps box in reply to it.
+        interaction: Box<serenity::ComponentInteraction>,
+    },
+    /// The Add maps box was submitted, with the text typed into it.
+    Submit(String),
+}
+
+/// The text in the first field of a submitted box.
+fn modal_text(submitted: &serenity::ModalInteraction) -> String {
+    submitted
+        .data
+        .components
+        .iter()
+        .flat_map(|row| row.components.iter())
+        .find_map(|c| match c {
+            serenity::ActionRowComponent::InputText(field) => field.value.clone(),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// Start listening for this panel's clicks and box submissions, and answer
+/// each one at once (Discord shows an error if a click goes unanswered for
+/// three seconds), then pass it on to the panel's loop.
+///
+/// The collectors are registered here, once, before the first screen is drawn.
+/// Creating one per click instead leaves a gap while the previous click is
+/// handled, and a click landing in it is lost.
+fn listen(
+    ctx: &serenity::Context,
+    author: serenity::UserId,
+    id: &str,
+    inputs: mpsc::UnboundedSender<Input>,
+) -> tokio::task::JoinHandle<()> {
+    let prefix = format!("{id}:");
+    let own_prefix = prefix.clone();
+    let http = ctx.http.clone();
+    // Only the admin who ran the command (who passed the allow-list check)
+    // can drive this panel.
+    let clicks = serenity::ComponentInteractionCollector::new(ctx)
+        .author_id(author)
+        .filter(move |i| i.data.custom_id.starts_with(&own_prefix))
+        .stream();
+    let submits = serenity::ModalInteractionCollector::new(ctx)
+        .author_id(author)
+        .custom_ids(vec![modal_id(id)])
+        .stream();
+    tokio::spawn(async move {
+        let mut clicks = Box::pin(clicks);
+        let mut submits = Box::pin(submits);
+        loop {
+            let input = tokio::select! {
+                Some(i) = clicks.next() => {
+                    let Some((screen, action)) = parse_click(&prefix, &i.data.custom_id) else {
+                        continue;
+                    };
+                    let action = action.to_owned();
+                    // The Add maps box is itself the reply to its click.
+                    if action != "add" {
+                        let _ = i
+                            .create_response(&http, serenity::CreateInteractionResponse::Acknowledge)
+                            .await;
+                    }
+                    let picked = match &i.data.kind {
+                        serenity::ComponentInteractionDataKind::StringSelect { values } => {
+                            values.first().and_then(|v| v.parse().ok())
+                        }
+                        _ => None,
+                    };
+                    Input::Click { screen, action, picked, interaction: Box::new(i) }
+                }
+                Some(submitted) = submits.next() => {
+                    let _ = submitted
+                        .create_response(&http, serenity::CreateInteractionResponse::Acknowledge)
+                        .await;
+                    Input::Submit(modal_text(&submitted))
+                }
+                else => break,
+            };
+            if inputs.send(input).is_err() {
+                break;
+            }
+        }
+    })
+}
+
+/// One open panel: its message, what it shows and what it has loaded.
+struct Session<'a> {
+    /// The command's context, used to edit the panel message.
+    ctx: Context<'a>,
+    /// The panel message.
+    reply: poise::ReplyHandle<'a>,
+    /// HTTP access to Steam, with the dpi-proxy fallback.
+    fetcher: Fetcher,
+    /// Where custom maps live.
+    addons: PathBuf,
+    /// What has been loaded from disk and Steam.
+    panel: Panel,
+    /// Which screen is showing.
+    view: View,
+    /// This panel's id, the command's interaction id.
+    id: String,
+    /// Counts screens. Buttons carry the number of the screen they were drawn
+    /// on, so a second press of a button that already did its job is ignored
+    /// instead of running again.
+    screen: u64,
+}
+
+impl Session<'_> {
+    /// Draw the current screen (or the read-only closed one).
+    async fn draw(&self, closed: bool) -> Result<()> {
+        let key = format!("{}:{}", self.id, self.screen);
+        let status = status_line(&self.ctx.data().app_state);
+        let screen = render(&self.view, &self.panel, &status, &key, closed);
+        self.reply.edit(self.ctx, screen.reply()).await?;
+        Ok(())
+    }
+
+    /// Show a progress message with no buttons. Best effort.
+    async fn show(&self, text: &str) {
+        let _ = self.reply.edit(self.ctx, busy(text).reply()).await;
+    }
+
+    /// Rescan the maps folder.
+    async fn reload(&mut self) -> Result<()> {
+        self.panel.reload(&self.fetcher, self.addons.clone()).await
+    }
+
+    /// Run the loop until the panel goes idle or runs out of time.
+    async fn run(&mut self, mut inputs: mpsc::UnboundedReceiver<Input>) -> Result<()> {
+        let started = Instant::now();
+        let mut redraw = true;
+        loop {
+            if redraw {
+                self.draw(false).await?;
+            }
+            redraw = true;
+            let wait = IDLE.min(LIFETIME.saturating_sub(started.elapsed()));
+            if wait.is_zero() {
+                break;
+            }
+            let Ok(Some(input)) = timeout(wait, inputs.recv()).await else {
+                break;
+            };
+            match input {
+                Input::Submit(raw) => {
+                    self.screen = self.screen.saturating_add(1);
+                    self.submit(&raw).await?;
+                }
+                Input::Click { screen, .. } if screen != self.screen => {
+                    debug!(
+                        "Ignoring a press from an older screen ({screen}, now {}).",
+                        self.screen
+                    );
+                    redraw = false;
+                }
+                Input::Click {
+                    action,
+                    interaction,
+                    ..
+                } if action == "add" => {
+                    self.add_box(&interaction).await?;
+                    redraw = false;
+                }
+                Input::Click { action, picked, .. } => {
+                    // Move on first, so a repeat of this press is stale.
+                    self.screen = self.screen.saturating_add(1);
+                    debug!("Panel action `{action}` (now screen {}).", self.screen);
+                    self.click(&action, picked).await?;
+                }
+            }
+        }
+        // Idle or out of time: leave a read-only snapshot instead of dead buttons.
+        let _ = self.draw(true).await;
+        Ok(())
+    }
+
+    /// Open the Add maps box in reply to the press of its button.
+    async fn add_box(&self, press: &serenity::ComponentInteraction) -> Result<()> {
+        let field = serenity::CreateInputText::new(
+            serenity::InputTextStyle::Paragraph,
+            "Workshop link or ID, or a direct link",
+            "source",
+        )
+        .placeholder("https://steamcommunity.com/sharedfiles/filedetails/?id=...")
+        .max_length(1000)
+        .required(true);
+        let modal = serenity::CreateModal::new(modal_id(&self.id), "Add maps")
+            .components(vec![serenity::CreateActionRow::InputText(field)]);
+        press
+            .create_response(self.ctx, serenity::CreateInteractionResponse::Modal(modal))
+            .await?;
+        Ok(())
+    }
+
+    /// Install what was typed into the Add maps box.
+    async fn submit(&mut self, raw: &str) -> Result<()> {
+        self.panel.notice = None;
+        match parse_source(raw) {
+            Err(why) => self.panel.notice = Some(why.to_string()),
+            Ok(source) => {
+                let (notice, changed) = install(self.ctx, &self.reply, &self.fetcher, source).await;
+                self.panel.notice = Some(notice);
+                self.panel.restart_pending |= changed;
+                self.show("Refreshing...").await;
+                self.reload().await?;
+            }
+        }
+        self.view = View::List;
+        Ok(())
+    }
+
+    /// Carry out a button press or dropdown choice.
+    async fn click(&mut self, action: &str, picked: Option<usize>) -> Result<()> {
+        self.panel.notice = None;
+        match action {
+            "pick" => {
+                if let Some(index) = picked.filter(|&i| i < self.panel.campaigns.len()) {
+                    self.view = View::Detail(index);
+                }
+            }
+            "back" | "cancel" => self.view = View::List,
+            "prev" => self.panel.page = self.panel.page.saturating_sub(1),
+            "next" => {
+                let last = page_count(self.panel.campaigns.len()).saturating_sub(1);
+                self.panel.page = self.panel.page.saturating_add(1).min(last);
+            }
+            "refresh" => {
+                self.show("Refreshing...").await;
+                self.reload().await?;
+                self.view = View::List;
+            }
+            "delete" => {
+                if let View::Detail(index) = self.view
+                    && let Some(c) = self.panel.campaigns.get(index)
+                {
+                    self.view = View::ConfirmDelete {
+                        title: c.title.clone(),
+                        files: c.files.iter().map(|f| (f.file.clone(), f.size)).collect(),
+                    };
+                }
+            }
+            "confirm" => {
+                if let View::ConfirmDelete { title, files } = &self.view {
+                    let (notice, changed) =
+                        delete_files(self.ctx, &self.addons, title, files).await;
+                    self.panel.notice = Some(notice);
+                    self.panel.restart_pending |= changed;
+                    self.reload().await?;
+                }
+                self.view = View::List;
+            }
+            "restart" => self.view = self.restart_clicked().await,
+            "confirm_restart" => {
+                self.panel.notice = Some(restart(self.ctx, &self.reply).await);
+                self.panel.restart_pending = false;
+                self.view = View::List;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Choose whether restarting needs confirmation or can proceed immediately.
+    async fn restart_clicked(&mut self) -> View {
+        let app_state = &self.ctx.data().app_state;
+        let phase = app_state.phase.borrow().clone();
+        let players = app_state.info.borrow().as_ref().map_or(0, |i| i.players);
+        if !phase.accepts_restart() {
+            self.panel.notice = Some(format!(
+                "Can't restart right now: the server is {}.",
+                phase.label().to_lowercase()
+            ));
+            View::List
+        } else if players > 0 {
+            View::ConfirmRestart { players }
+        } else {
+            self.panel.notice = Some(restart(self.ctx, &self.reply).await);
+            self.panel.restart_pending = false;
+            View::List
         }
     }
-    Ok(true)
 }
 
 /// Open and run an interactive custom-map management panel.
@@ -671,158 +921,39 @@ async fn add_from_modal(
 pub async fn open(ctx: Context<'_>, file: Option<serenity::Attachment>) -> Result<()> {
     // The first reply may take a while (VPK scan, Steam titles).
     ctx.defer_ephemeral().await?;
-    let data = ctx.data();
-    let shared = &data.app_state;
-    let addons = shared.settings.addons_dir();
     let id = ctx.id().to_string();
-    let prefix = format!("{id}:");
-    let fetcher = Fetcher::new()?;
-    let mut panel = Panel::default();
     let reply = ctx.send(busy("Loading custom maps...").first()).await?;
+    let mut session = Session {
+        ctx,
+        reply,
+        fetcher: Fetcher::new()?,
+        addons: ctx.data().app_state.settings.addons_dir(),
+        panel: Panel::default(),
+        view: View::List,
+        id: id.clone(),
+        screen: 0,
+    };
 
-    if let Some(file) = file {
-        let source = Source::Direct {
-            url: file.url.clone(),
-            hint: file.filename.clone(),
-        };
-        let (notice, changed) = install(ctx, &reply, &fetcher, source).await;
-        panel.notice = Some(notice);
-        panel.restart_pending |= changed;
-    }
-    reply
-        .edit(ctx, busy("Loading custom maps...").reply())
-        .await?;
-    panel.reload(&fetcher, addons.clone()).await?;
-
-    run_panel(ctx, &reply, &fetcher, &addons, &mut panel, &id, &prefix).await
-}
-
-/// Choose whether restarting needs confirmation or can proceed immediately.
-async fn request_restart(
-    ctx: Context<'_>,
-    reply: &poise::ReplyHandle<'_>,
-    panel: &mut Panel,
-) -> View {
-    let shared = &ctx.data().app_state;
-    let phase = shared.phase.borrow().clone();
-    let players = shared.info.borrow().as_ref().map_or(0, |i| i.players);
-    if !phase.accepts_restart() {
-        panel.notice = Some(format!(
-            "Can't restart right now: the server is {}.",
-            phase.label().to_lowercase()
-        ));
-        View::List
-    } else if players > 0 {
-        View::ConfirmRestart { players }
-    } else {
-        panel.notice = Some(restart(ctx, reply).await);
-        panel.restart_pending = false;
-        View::List
-    }
-}
-
-/// Handle interactions until the panel expires.
-async fn run_panel(
-    ctx: Context<'_>,
-    reply: &poise::ReplyHandle<'_>,
-    fetcher: &Fetcher,
-    addons: &std::path::Path,
-    panel: &mut Panel,
-    id: &str,
-    prefix: &str,
-) -> Result<()> {
-    let shared = &ctx.data().app_state;
-    let started = Instant::now();
-    let mut view = View::List;
-    loop {
-        let screen = render(&view, panel, &status_line(shared), id, false);
-        reply.edit(ctx, screen.reply()).await?;
-
-        let wait = IDLE.min(LIFETIME.saturating_sub(started.elapsed()));
-        if wait.is_zero() {
-            break;
+    // Listen before the first screen exists, so no press can fall in a gap.
+    let (inputs_tx, inputs_rx) = mpsc::unbounded_channel();
+    let listener = listen(ctx.serenity_context(), ctx.author().id, &id, inputs_tx);
+    let result = async {
+        if let Some(file) = file {
+            let source = Source::Direct {
+                url: file.url.clone(),
+                hint: file.filename.clone(),
+            };
+            let (notice, changed) = install(ctx, &session.reply, &session.fetcher, source).await;
+            session.panel.notice = Some(notice);
+            session.panel.restart_pending |= changed;
         }
-        let filter_prefix = prefix.to_owned();
-        // Only the admin who ran the command (who passed the allow-list
-        // check) can drive this panel.
-        let Some(i) = serenity::ComponentInteractionCollector::new(ctx)
-            .author_id(ctx.author().id)
-            .filter(move |i| i.data.custom_id.starts_with(&filter_prefix))
-            .timeout(wait)
-            .await
-        else {
-            break;
-        };
-        let Some(action) = action_of(prefix, &i.data.custom_id) else {
-            continue;
-        };
-
-        // A modal is itself the response to the click, so it cannot be acked.
-        if action == "add" {
-            if add_from_modal(ctx, &i, reply, fetcher, addons, panel).await? {
-                view = View::List;
-            }
-            continue;
-        }
-
-        ack(ctx, &i).await;
-        panel.notice = None;
-        match action {
-            "pick" => {
-                if let serenity::ComponentInteractionDataKind::StringSelect { values } =
-                    &i.data.kind
-                    && let Some(index) = values.first().and_then(|v| v.parse::<usize>().ok())
-                    && index < panel.campaigns.len()
-                {
-                    view = View::Detail(index);
-                }
-            }
-            "back" | "cancel" => view = View::List,
-            "prev" => panel.page = panel.page.saturating_sub(1),
-            "next" => {
-                panel.page = panel
-                    .page
-                    .saturating_add(1)
-                    .min(page_count(panel.campaigns.len()).saturating_sub(1));
-            }
-            "refresh" => {
-                reply.edit(ctx, busy("Refreshing...").reply()).await?;
-                panel.reload(fetcher, addons.to_path_buf()).await?;
-                view = View::List;
-            }
-            "delete" => {
-                if let View::Detail(index) = view
-                    && let Some(c) = panel.campaigns.get(index)
-                {
-                    view = View::ConfirmDelete {
-                        title: c.title.clone(),
-                        files: c.files.iter().map(|f| (f.file.clone(), f.size)).collect(),
-                    };
-                }
-            }
-            "confirm" => {
-                if let View::ConfirmDelete { title, files } = &view {
-                    let (notice, changed) = delete_files(ctx, addons, title, files).await;
-                    panel.notice = Some(notice);
-                    panel.restart_pending |= changed;
-                    panel.reload(fetcher, addons.to_path_buf()).await?;
-                }
-                view = View::List;
-            }
-            "restart" => view = request_restart(ctx, reply, panel).await,
-            "confirm_restart" => {
-                panel.notice = Some(restart(ctx, reply).await);
-                panel.restart_pending = false;
-                view = View::List;
-            }
-            _ => {}
-        }
+        session.show("Loading custom maps...").await;
+        session.reload().await?;
+        session.run(inputs_rx).await
     }
-
-    // Idle or out of time: leave a read-only snapshot instead of dead buttons.
-    let screen = render(&view, panel, &status_line(shared), id, true);
-    let _ = reply.edit(ctx, screen.reply()).await;
-    Ok(())
+    .await;
+    listener.abort();
+    result
 }
 
 /// Delete the files of one campaign; returns the notice and whether any went.
@@ -1093,11 +1224,68 @@ mod tests {
         assert_eq!(page_bounds(9, 7), 7..7);
     }
 
+    /// Ids carry the screen they were drawn on; other panels' ids are not ours.
     #[test]
-    fn clicks_map_to_actions_of_this_panel_only() {
-        assert_eq!(action_of("42:", "42:pick"), Some("pick"));
-        assert_eq!(action_of("42:", "43:pick"), None);
-        assert_eq!(action_of("42:", "142:pick"), None);
+    fn clicks_carry_their_screen_and_belong_to_one_panel() {
+        assert_eq!(parse_click("42:", "42:7:pick"), Some((7, "pick")));
+        assert_eq!(
+            parse_click("42:", "42:0:confirm_restart"),
+            Some((0, "confirm_restart"))
+        );
+        assert_eq!(parse_click("42:", "43:7:pick"), None);
+        assert_eq!(parse_click("42:", "142:7:pick"), None);
+        assert_eq!(parse_click("42:", "42:x:pick"), None);
+        assert_eq!(parse_click("42:", "42:7"), None);
+        assert_eq!(modal_id("42"), "42:modal");
+    }
+
+    /// Every button and menu a screen draws parses back to that screen.
+    #[test]
+    fn drawn_controls_parse_back_to_their_screen() {
+        let status = "Server: **Running**";
+        let p = panel(13, false, None);
+        let files = p.campaigns[0]
+            .files
+            .iter()
+            .map(|f| (f.file.clone(), f.size))
+            .collect();
+        let views = [
+            View::List,
+            View::Detail(0),
+            View::ConfirmDelete {
+                title: "t".into(),
+                files,
+            },
+            View::ConfirmRestart { players: 2 },
+        ];
+        let mut seen = HashSet::new();
+        for view in &views {
+            let screen = render(view, &p, status, "42:9", false);
+            let rows = serde_json::to_value(&screen.rows).unwrap();
+            for row in rows.as_array().unwrap() {
+                for c in row["components"].as_array().unwrap() {
+                    let id = c["custom_id"].as_str().unwrap();
+                    let (n, action) = parse_click("42:", id).expect(id);
+                    assert_eq!(n, 9, "{id}");
+                    seen.insert(action.to_string());
+                }
+            }
+        }
+        for action in [
+            "pick",
+            "prev",
+            "next",
+            "add",
+            "refresh",
+            "restart",
+            "back",
+            "delete",
+            "confirm",
+            "cancel",
+            "confirm_restart",
+        ] {
+            assert!(seen.contains(action), "no control draws `{action}`");
+        }
     }
 
     #[test]
