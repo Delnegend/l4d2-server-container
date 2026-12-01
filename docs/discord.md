@@ -51,7 +51,7 @@ There are two ways to reach it, and both can be on at once:
 | `DISCORD_TOKEN` | empty | Bot token. Empty turns the bot off; the game server runs either way. |
 | `DISCORD_ALLOWED_USERS` | empty | Comma-separated user IDs allowed to run commands. Empty means nobody (fails closed). |
 | `DISCORD_GUILD_ID` | empty | Give this one server its own copy of the commands, which appears immediately. Empty: the commands work in every server the bot is in, which can take a while to show up after a change. DMs work either way. |
-| `MAPS_MAX_SIZE_MB` | `4096` | Largest file the panel's **Add maps** downloads, and the most a ZIP may unpack to. |
+| `MAPS_MAX_SIZE_MB` | `4096` | Largest file `/add-map` downloads, and the most a ZIP may unpack to. |
 
 ## Developer Portal settings
 
@@ -87,36 +87,26 @@ logged with their name and ID.
 |---|---|
 | `/status` | State, mode, uptime, map, player count and the list of connected players (name, score, time on server). |
 | `/restart` | Stops the server cleanly and starts it again, then reports the map once it answers. Refuses while players are connected unless you pass `force:True`. |
-| `/maps` | Opens the maps panel (below): browse, add and delete custom maps, and restart the server, all with buttons and a dropdown. |
+| `/add-map` | Opens a form: paste Steam Workshop links or direct links, one per line. Installs them, then restarts the server if nobody is playing. |
+| `/set-map` | Switches the running server to another campaign or chapter: pick from the official campaigns and your installed ones. |
+| `/delete-map` | Deletes an installed custom campaign after you confirm. |
 
-### The maps panel
+`/set-map` and `/delete-map` answer with one private message (only you can see
+it) that you click through. Both list campaigns **25 a page**, the most a
+Discord dropdown holds, with **Previous** and **Next** buttons whenever there is
+more than one page. `/add-map` opens a form.
 
-`/maps` opens one message, visible only to you, that you navigate by clicking.
-Nothing is typed except the link you add.
-
-```text
-list --pick a campaign--> details --Delete--> "Yes, delete" / Cancel
-  |                          \--Play--> pick a chapter --> server switches
-  +-- Switch map --> pick any campaign --> pick a chapter --> (asks first if players are connected) --> server switches
-  +-- Add maps  --> a box asks for links --> progress --> back to the list
-  +-- Restart server --> (asks first if players are connected) --> back to the list
-```
-
-| On screen | Does |
-|---|---|
-| Dropdown "Pick a campaign" | Opens that campaign: its size and every chapter in play order. |
-| **Switch map** | Lists the official campaigns and your installed ones. Pick a campaign, then a chapter, and the running server moves to it (see below). |
-| **Play** (on a campaign) | The same, starting from this campaign's chapters. |
-| **Previous / Next** | Page through the campaigns. Only shown when there is more than one page. |
-| **Add maps** | Opens a box: paste Steam Workshop links or IDs (items or collections) or direct links to a `.vpk` / `.zip`, **one per line**. Progress shows in the panel. |
-| **Refresh** | Rescans the folder, for files you copied in by hand. |
-| **Restart server** | Stops and starts the server. If players are connected it asks first and says how many. Turns blue after you change maps, as a reminder. |
-| **Delete** (on a campaign) | Asks "Yes, delete" or "Cancel", saying how many files go. Deleting removes every file of a multi-part campaign. |
-| **Back** / **Cancel** | Return to the previous screen. |
+Only the person who ran a command can use its message. It closes after 5 minutes
+without a click (or 14 minutes in total, since Discord stops allowing edits
+after 15) and leaves a read-only snapshot with the buttons removed; run the
+command again for a fresh one. A double-click is harmless: the second press of a
+button that already did its job is ignored, so **Switch anyway** or **Yes,
+delete** cannot run twice. Only one download or delete runs at a time; the
+other is told to try again.
 
 **Only readable names are shown.** Campaigns and chapters appear by their
 display names, like "Dead Center" and "1: Hotel". File names, Workshop IDs and
-the internal map names (`c1m1_hotel`) are not shown anywhere in the panel, in
+the internal map names (`c1m1_hotel`) are not shown by these commands, by
 `/status`, or in the bot's status line.
 
 **Where the names come from.**
@@ -126,39 +116,12 @@ the internal map names (`c1m1_hotel`) are not shown anywhere in the panel, in
 | Dead Center, Dark Carnival, Swamp Fever, Hard Rain, The Parish | The game's own English text. |
 | The Passing, The Sacrifice, No Mercy, Crash Course, Death Toll, Dead Air, Blood Harvest, Cold Stream | The game install has no text for these, so the campaign titles come from a built-in table and each chapter is the internal name tidied up (`c8m4_interior` becomes "4: Interior"). Some read a little run together, like "Alpinecreek". |
 | Installed maps | The display names in their own campaign file, or "Chapter 1", "Chapter 2" and so on when they have none. |
-| Anything else | A map the panel has never heard of is shown by its internal name, since that is all there is. |
+| Anything else | A map the bot has never heard of is shown by its internal name, since that is all there is. |
 
-**How switching works.** The program sends the server `changelevel` through its
-remote console (RCON), using the `RCON_PASSWORD` the server was started with,
-then waits up to 45 seconds for the server to report the new map. Players in
-the middle of a round are moved to it, so if anyone is connected the panel asks
-first and says how many.
+### `/add-map`
 
-- A map you **added after the server started** cannot be loaded until the
-  server restarts (the game only reads its addons at startup). The panel says
-  so and disables **Play** for it; press **Restart server** first.
-- If the server cannot find the map, or does not move in time, the panel says
-  so and nothing else changes.
-- Switching only works while the server is running, not while it is starting,
-  restarting or installing.
-
-Changes to maps take effect when the server restarts, so after adding or
-deleting, press **Restart server** (or run `/restart`).
-
-Only the person who ran `/maps` can use that panel. It closes after 5 minutes
-without a click (or 14 minutes in total, since Discord stops allowing edits
-after 15) and leaves a read-only snapshot with the buttons removed. Run `/maps`
-again for a fresh one. Two panels can be open at once, but only one download or
-delete runs at a time; the other is told to try again.
-
-A double-click is harmless: the second press of a button that has already done
-its job is ignored, so **Delete** or **Restart server** cannot run twice. The
-buttons on the next screen work normally, as many times as you like. The
-**Add maps** box does not freeze the panel; you can dismiss it and keep using
-the buttons.
-
-**Adding several at once.** The **Add maps** box takes one link or ID per
-line, as many as you like up to 25. Mix them freely:
+Opens a form with one box. Paste one link or ID per line, up to 25, and mix them
+freely:
 
 ```text
 https://steamcommunity.com/sharedfiles/filedetails/?id=3845250632
@@ -176,7 +139,7 @@ How a batch runs:
 
 - All the Workshop lines are looked up together as one batch, so an item that
   appears twice, or that several campaigns require, is downloaded once. Then
-  each direct link is downloaded in turn. Progress shows in the panel, with
+  each direct link is downloaded in turn. Progress shows in the message, with
   `(2/3)` style counters.
 - One bad line never stops the rest. Anything that is not a Workshop link or
   ID, or a link starting with `http://` or `https://`, is reported as
@@ -196,6 +159,16 @@ A Workshop item that is already installed with the same size is left alone, a
 different size is replaced (an update), and items Steam has removed or that
 have no download link are reported as skipped while the rest still install.
 
+**The server restarts by itself.** The game only reads its addons at startup, so
+new maps need a restart. `/add-map` does it for you as soon as something new is
+installed (the command's description and the hint inside the form say so). It
+does not restart when:
+
+- nothing new was installed (every line was skipped or already up to date),
+- **players are connected**, because a restart disconnects them: the message
+  says how many and leaves it to you (run `/restart` when they are done), and
+- the server is busy (installing, restarting or shutting down).
+
 **Blocked networks.** Every Steam request is tried directly first. If that
 fails, it is retried through a built-in copy of
 [dpi-proxy](https://github.com/Delnegend/dpi-proxy), which gets past ISPs that
@@ -210,12 +183,40 @@ Other notes:
   button (most file hosts) return HTML, which is rejected with a message
   saying so.
 - A direct link whose file name is already installed is refused (that line is
-  reported as skipped); delete the old one first.
+  reported as skipped); delete the old one first with `/delete-map`.
 - Only regular `.vpk` files directly in `addons/` count as custom maps. The
   image's mod files are symlinks and never show up or get deleted.
-- Workshop titles in the panel come from Steam for files named after a
-  Workshop ID, fetched once per panel. If Steam does not answer within 10
-  seconds, the list shows without them.
+- Workshop titles come from Steam for files named after a Workshop ID, and are
+  remembered while the bot runs. If Steam does not answer within 10 seconds, the
+  lists show without them.
+
+### `/set-map`
+
+Pick a campaign (the official ones and yours, 25 a page), then a chapter from a
+dropdown numbered in play order. The running server moves to it.
+
+**How switching works.** The program sends the server `changelevel` through its
+remote console (RCON), using the `RCON_PASSWORD` the server was started with,
+then waits up to 45 seconds for the server to report the new map. Players in
+the middle of a round are moved to it, so if anyone is connected you are asked
+first and told how many.
+
+- A map you **added after the server started** cannot be loaded until the
+  server restarts (the game only reads its addons at startup). It is marked
+  "Restart needed", and its chapters cannot be picked until you run `/restart`.
+  (`/add-map` restarts for you unless players were connected.)
+- If the server cannot find the map, or does not move in time, you are told and
+  nothing else changes.
+- Switching only works while the server is running, not while it is starting,
+  restarting or installing.
+
+### `/delete-map`
+
+Pick one of your installed campaigns (25 a page), then confirm. The confirmation
+says how many files will go and their total size, and deleting removes every
+file of a multi-part campaign. The running server keeps the map loaded until it
+restarts, so run `/restart` afterwards to unload it. Deleting never restarts the
+server by itself.
 
 ## Presence
 

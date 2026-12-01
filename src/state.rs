@@ -1,5 +1,6 @@
 //! State shared between the supervisor, the status poller and the Discord bot.
 
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
@@ -9,6 +10,15 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::a2s;
 use crate::config::Settings;
 use crate::names::Catalog;
+
+/// Workshop titles already fetched from Steam, so each is asked for only once.
+#[derive(Debug, Default)]
+pub struct SteamTitles {
+    /// Workshop ID to title.
+    pub known: HashMap<String, String>,
+    /// IDs already asked about, whether or not Steam knew them.
+    pub asked: HashSet<String>,
+}
 
 /// Current lifecycle phase of the game server.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +82,8 @@ pub struct AppState {
     /// Every campaign with readable names; empty until the server files are
     /// in place. Replaced as a whole, never edited.
     catalog: RwLock<Arc<Catalog>>,
+    /// Titles of addon files named after Workshop IDs.
+    pub steam_titles: Mutex<SteamTitles>,
 }
 
 impl AppState {
@@ -86,6 +98,7 @@ impl AppState {
             started_at: Mutex::new(None),
             control,
             catalog: RwLock::new(Arc::new(Catalog::default())),
+            steam_titles: Mutex::new(SteamTitles::default()),
         };
         (app_state, control_rx)
     }

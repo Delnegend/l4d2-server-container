@@ -419,24 +419,25 @@ mod live {
         );
         std::fs::create_dir_all(&dir)?;
         let mut last = String::new();
-        let outcomes = crate::maps::add_workshop(&dir, &f, items, 1 << 30, |s| last = s).await;
+        let outcomes = crate::commands::add_workshop(&dir, &f, items, 1 << 30, |s| last = s).await;
         println!("last progress: {last}");
         for o in &outcomes {
             println!(
                 "{}: {:?}",
                 o.label,
                 o.result.as_ref().map(|d| match d {
-                    crate::maps::Done::Installed(m) | crate::maps::Done::Updated(m) => format!(
-                        "{} {} bytes, title {:?}, mission {:?}, maps {:?}",
-                        m.file, m.size, m.title, m.mission, m.maps
-                    ),
-                    crate::maps::Done::Current => "current".into(),
+                    crate::commands::Done::Installed(m) | crate::commands::Done::Updated(m) =>
+                        format!(
+                            "{} {} bytes, title {:?}, mission {:?}, maps {:?}",
+                            m.file, m.size, m.title, m.mission, m.maps
+                        ),
+                    crate::commands::Done::Current => "current".into(),
                 })
             );
         }
-        let listed = crate::maps::list(&dir)?;
-        let ids = crate::maps::workshop_ids(&listed);
-        for c in crate::maps::group(listed, &std::collections::HashMap::new()) {
+        let listed = crate::commands::list(&dir)?;
+        let ids = crate::commands::workshop_ids(&listed);
+        for c in crate::commands::group(listed, &std::collections::HashMap::new()) {
             println!(
                 "campaign {:?}: {} file(s), maps {:?}",
                 c.title,

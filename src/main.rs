@@ -12,6 +12,8 @@ mod a2s;
 mod bootstrap;
 /// Run the Discord bot.
 mod bot;
+/// The slash commands.
+mod commands;
 /// Parse and validate configuration.
 mod config;
 /// Download server assets.
@@ -20,10 +22,6 @@ mod download;
 mod fetch;
 /// Set up logging.
 mod log;
-/// Manage installed maps.
-mod maps;
-/// Maintain the Discord maps panel.
-mod maps_panel;
 /// Give maps readable names.
 mod names;
 /// Talk to the server's remote console.
@@ -61,8 +59,8 @@ async fn main() -> ExitCode {
         }
     };
     let discord = settings.discord.clone();
-    let (shared, control_rx) = AppState::new(settings);
-    let shared = Arc::new(shared);
+    let (app_state, control_rx) = AppState::new(settings);
+    let shared = Arc::new(app_state);
 
     // SIGTERM (container stop) and SIGINT (Ctrl+C) both mean "shut down".
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);

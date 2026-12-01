@@ -1,0 +1,346 @@
+//! What is installed: the custom VPKs in `left4dead2/addons/`, which is the
+//! only place the engine mounts them from, and their grouping into campaigns.
+//! New or removed VPKs take effect on the next server restart.
+//!
+//! Shared by all three commands and by the name catalog; the commands that
+//! change what is installed (`add.rs`, `delete.rs`) own those operations.
+//!
+//! Listing follows references/l4d2-maps.py.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+
+use anyhow::Result;
+
+use crate::vpk::{self, Mission};
+
+/// A locally installed custom map VPK and its metadata.
+#[derive(Debug, Clone)]
+pub struct MapFile {
+    /// File name within the addons directory.
+    pub file: String,
+    /// File size in bytes.
+    pub size: u64,
+    /// `addontitle` from addoninfo.txt.
+    pub title: Option<String>,
+    /// `maps/*.bsp` inside the VPK.
+    pub maps: Vec<String>,
+    /// Campaign mission metadata, if present.
+    pub mission: Option<Mission>,
+    /// When the file was last written. A file newer than the running server
+    /// has not been loaded by it yet.
+    pub modified: Option<std::time::SystemTime>,
+}
+
+impl MapFile {
+    /// Build an installed file record from inspected metadata.
+    pub(super) fn new(
+        file: String,
+        size: u64,
+        modified: Option<std::time::SystemTime>,
+        summary: vpk::Summary,
+    ) -> Self {
+        Self {
+            file,
+            size,
+            title: summary.title,
+            maps: summary.maps,
+            mission: summary.mission,
+            modified,
+        }
+    }
+
+    /// The file name without `.vpk`; a Workshop ID for Workshop downloads.
+    pub fn stem(&self) -> &str {
+        self.file
+            .get(..self.file.len().saturating_sub(4))
+            .filter(|_| is_vpk_name(&self.file))
+            .unwrap_or(&self.file)
+    }
+
+    /// Best local name: campaign title, then addon title, then file name.
+    pub fn local_title(&self) -> Option<&str> {
+        self.mission
+            .as_ref()
+            .and_then(|m| m.title.as_deref())
+            .or(self.title.as_deref())
+    }
+}
+
+/// Custom VPKs: regular `.vpk` files directly in `addons/`. Symlinks are the
+/// image's mod overlay and are never listed. Local only, no network.
+///
+/// # Errors
+/// Returns an error if the addons directory cannot be read.
+pub fn list(addons: &Path) -> Result<Vec<MapFile>> {
+    let mut out = Vec::new();
+    let entries = match fs::read_dir(addons) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(meta) = entry.path().symlink_metadata() else {
+            continue;
+        };
+        if !meta.is_file() || !is_vpk_name(&name) {
+            continue;
+        }
+        let summary = vpk::inspect(&entry.path()).unwrap_or_default();
+        out.push(MapFile::new(
+            name,
+            meta.len(),
+            meta.modified().ok(),
+            summary,
+        ));
+    }
+    out.sort_by(|a, b| vpk::natural_cmp(&a.file, &b.file));
+    Ok(out)
+}
+
+/// File names that are Workshop IDs, for a title lookup.
+pub fn workshop_ids(files: &[MapFile]) -> Vec<String> {
+    files
+        .iter()
+        .map(MapFile::stem)
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        .map(str::to_string)
+        .collect()
+}
+
+/// An installed VPK belonging to a campaign.
+#[derive(Debug)]
+pub struct CampaignFile {
+    /// File name within the addons directory.
+    pub file: String,
+    /// File size in bytes.
+    pub size: u64,
+    /// When the file was last written.
+    pub modified: Option<std::time::SystemTime>,
+}
+
+/// One campaign: a single VPK, or the parts of a multi-part upload.
+#[derive(Debug)]
+pub struct Campaign {
+    /// Display title for the campaign.
+    pub title: String,
+    /// Installed VPKs comprising the campaign.
+    pub files: Vec<CampaignFile>,
+    /// Chapters in play order as (map name, display name or ""); the first is
+    /// the start map.
+    pub maps: Vec<(String, String)>,
+}
+
+/// Drop a trailing "Part 2" or "v1.2" so the parts of one upload group.
+fn base_title(title: &str) -> String {
+    let t = title.trim_end();
+    let lower = t.to_lowercase();
+    let at_word_start = |i: usize| {
+        i.checked_sub(1)
+            .and_then(|previous| lower.as_bytes().get(previous))
+            .is_none_or(|byte| !byte.is_ascii_alphanumeric())
+    };
+    let digits_end = lower.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    if digits_end < lower.len() {
+        let before = lower.get(..digits_end).unwrap_or_default().trim_end();
+        if let Some(stem) = before.strip_suffix("part")
+            && at_word_start(stem.len())
+            && let Some(original) = t.get(..stem.len())
+        {
+            return original.trim_end().to_string();
+        }
+        let version_start = lower
+            .trim_end_matches(|c: char| c.is_ascii_digit() || c == '.')
+            .len();
+        let version = lower.get(version_start..).unwrap_or_default();
+        if let Some(previous) = version_start.checked_sub(1)
+            && lower.as_bytes().get(previous) == Some(&b'v')
+            && at_word_start(previous)
+            && version.starts_with(|c: char| c.is_ascii_digit())
+            && !version.ends_with('.')
+            && !version.contains("..")
+            && let Some(original) = t.get(..previous)
+        {
+            return original.trim_end().to_string();
+        }
+    }
+    t.to_string()
+}
+
+/// Group VPKs into campaigns: by mission file when they have one, otherwise
+/// by title with any "Part N" or version suffix removed.
+pub fn group(files: Vec<MapFile>, steam_titles: &HashMap<String, String>) -> Vec<Campaign> {
+    /// Accumulates a campaign and both sources of chapter names.
+    struct Pending {
+        /// Campaign metadata and constituent files.
+        campaign: Campaign,
+        /// Ordered chapters from the mission metadata.
+        mission_maps: Vec<(String, String)>,
+        /// Fallback map names found in VPKs.
+        loose_maps: Vec<String>,
+    }
+    let mut order: Vec<String> = Vec::new();
+    let mut groups: HashMap<String, Pending> = HashMap::new();
+    for f in files {
+        let steam_title = steam_titles.get(f.stem()).cloned();
+        let title = f
+            .local_title()
+            .map(str::to_string)
+            .or_else(|| steam_title.clone())
+            .unwrap_or_else(|| f.stem().to_string());
+        let clean = base_title(&title);
+        let key = match &f.mission {
+            Some(m) if !m.key.is_empty() => format!("mission:{}", m.key),
+            _ => format!("title:{}", clean.to_lowercase()),
+        };
+        let pending = groups.entry(key.clone()).or_insert_with(|| {
+            order.push(key);
+            Pending {
+                campaign: Campaign {
+                    title: if clean.is_empty() {
+                        title.clone()
+                    } else {
+                        clean
+                    },
+                    files: Vec::new(),
+                    maps: Vec::new(),
+                },
+                mission_maps: Vec::new(),
+                loose_maps: Vec::new(),
+            }
+        });
+        if let Some(m) = &f.mission
+            && pending.mission_maps.is_empty()
+        {
+            pending.mission_maps.clone_from(&m.maps);
+        }
+        for m in &f.maps {
+            if !pending.loose_maps.contains(m) {
+                pending.loose_maps.push(m.clone());
+            }
+        }
+        pending.campaign.files.push(CampaignFile {
+            file: f.file,
+            size: f.size,
+            modified: f.modified,
+        });
+    }
+    order
+        .into_iter()
+        .filter_map(|k| groups.remove(&k))
+        .map(|p| {
+            let mut campaign = p.campaign;
+            // Mission chapters are in play order and named; loose .bsp
+            // files are the fallback.
+            campaign.maps = if p.mission_maps.is_empty() {
+                p.loose_maps
+                    .into_iter()
+                    .map(|m| (m, String::new()))
+                    .collect()
+            } else {
+                p.mission_maps
+            };
+            campaign
+        })
+        .collect()
+}
+
+/// Whether a file name has a VPK extension, ignoring case.
+pub(super) fn is_vpk_name(name: &str) -> bool {
+    name.to_lowercase().ends_with(".vpk")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::Scratch;
+    use super::*;
+
+    /// A file record with only the fields grouping looks at.
+    fn file(name: &str, title: Option<&str>, mission: Option<Mission>, maps: &[&str]) -> MapFile {
+        MapFile {
+            file: name.to_string(),
+            size: 1024 * 1024,
+            title: title.map(str::to_string),
+            maps: maps.iter().map(std::string::ToString::to_string).collect(),
+            mission,
+            modified: None,
+        }
+    }
+
+    #[test]
+    fn titles_lose_part_and_version_suffixes() {
+        assert_eq!(base_title("Dead Before Dawn Part 2"), "Dead Before Dawn");
+        assert_eq!(base_title("Dead Before Dawn part2"), "Dead Before Dawn");
+        assert_eq!(base_title("Urban Flight v1.2"), "Urban Flight");
+        assert_eq!(base_title("Dev2"), "Dev2");
+        assert_eq!(base_title("Counterpart 3"), "Counterpart 3");
+        assert_eq!(base_title("Plain"), "Plain");
+    }
+
+    #[test]
+    fn groups_by_mission_then_title() {
+        let mission = Mission {
+            key: "dbd2".into(),
+            title: Some("Dead Before Dawn 2".into()),
+            maps: vec![
+                ("dbd2_m1".into(), "Mall".into()),
+                ("dbd2_m2".into(), String::new()),
+            ],
+        };
+        let files = vec![
+            file(
+                "111111111.vpk",
+                None,
+                Some(mission.clone()),
+                &["dbd2_m2", "dbd2_m1"],
+            ),
+            file(
+                "222222222.vpk",
+                Some("whatever"),
+                Some(Mission {
+                    title: None,
+                    maps: vec![],
+                    ..mission
+                }),
+                &[],
+            ),
+            file("333333333.vpk", None, None, &["uf_m1"]),
+            file("444444444.vpk", None, None, &["uf_m2"]),
+            file("solo.vpk", Some("Solo Map"), None, &["solo_1"]),
+        ];
+        let steam = HashMap::from([
+            ("333333333".to_string(), "Urban Flight Part 1".to_string()),
+            ("444444444".to_string(), "Urban Flight Part 2".to_string()),
+        ]);
+        let groups = group(files, &steam);
+        let titles: Vec<&str> = groups.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["Dead Before Dawn 2", "Urban Flight", "Solo Map"]);
+        assert_eq!(groups[0].files.len(), 2);
+        assert_eq!(
+            groups[0].maps[0],
+            ("dbd2_m1".to_string(), "Mall".to_string())
+        );
+        assert_eq!(groups[1].files.len(), 2);
+        assert_eq!(
+            groups[1].maps,
+            vec![
+                ("uf_m1".into(), String::new()),
+                ("uf_m2".into(), String::new())
+            ]
+        );
+    }
+
+    /// Only regular `.vpk` files count: the image's overlay symlinks do not.
+    #[test]
+    fn symlinks_are_not_custom_maps() {
+        let s = Scratch::new("list");
+        fs::write(s.addons().join("real.vpk"), vpk::tests::sample()).unwrap();
+        std::os::unix::fs::symlink(s.addons().join("real.vpk"), s.addons().join("link.vpk"))
+            .unwrap();
+        let listed = list(&s.addons()).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].title.as_deref(), Some("Dead Before Dawn"));
+    }
+}

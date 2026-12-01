@@ -1,22 +1,21 @@
-//! Discord control: slash commands through poise, and the bot's presence
-//! mirroring the server (map and player count).
+//! Discord control: the connection, who may use it, error reporting and the
+//! bot's presence mirroring the server (map and player count). The commands
+//! themselves are in `commands/`.
 
 use std::collections::HashSet;
-use std::fmt::Write as _;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use poise::CreateReply;
 use poise::serenity_prelude as serenity;
-use tokio::sync::{Mutex, oneshot};
-use tokio::time::timeout;
+use tokio::sync::Mutex;
 use tracing::{debug, error, info, warn};
 
 use crate::a2s;
 use crate::config::Discord;
 use crate::names::Catalog;
-use crate::state::{AppState, Control, Phase};
+use crate::state::{AppState, Phase};
 
 /// Embed color for a healthy server.
 pub const GREEN: u32 = 0x003B_A55D;
@@ -49,7 +48,7 @@ pub async fn run(discord: Discord, app_state: Arc<AppState>) {
     let guild_id = discord.guild_id;
 
     let options = poise::FrameworkOptions {
-        commands: command_list(),
+        commands: crate::commands::all(),
         command_check: Some(|ctx| Box::pin(check_allowed(ctx))),
         pre_command: |ctx| {
             Box::pin(async move {
@@ -111,11 +110,6 @@ pub async fn run(discord: Discord, app_state: Arc<AppState>) {
     }
 }
 
-/// Construct the supported slash commands.
-fn command_list() -> Vec<poise::Command<Data, Error>> {
-    vec![status(), restart(), maps()]
-}
-
 /// The global command set. It works with either install type: added to a
 /// server, or added to an admin's own account ("user install"), which needs
 /// no shared server. It is usable in the bot's DMs, and in servers too unless
@@ -127,7 +121,7 @@ fn global_commands(guild_copy_exists: bool) -> Vec<serenity::CreateCommand> {
     if !guild_copy_exists {
         contexts.insert(0, Where::Guild);
     }
-    let mut commands = command_list();
+    let mut commands = crate::commands::all();
     for c in &mut commands {
         c.install_context = Some(vec![Install::Guild, Install::User]);
         c.interaction_context = Some(contexts.clone());
@@ -236,192 +230,6 @@ async fn presence_loop(ctx: serenity::Context, app_state: Arc<AppState>) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// /status
-// ---------------------------------------------------------------------------
-
-/// Format a duration in seconds for display.
-fn fmt_duration(secs: u64) -> String {
-    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
-    match (h, m) {
-        (0, 0) => format!("{s}s"),
-        (0, _) => format!("{m}m {s:02}s"),
-        _ => format!("{h}h {m:02}m"),
-    }
-}
-
-/// Show the server's state, current map and who is playing
-#[poise::command(slash_command)]
-async fn status(ctx: Context<'_>) -> Result<()> {
-    ctx.defer().await?;
-    let shared = &ctx.data().app_state;
-    let s = &shared.settings;
-    let phase = shared.phase.borrow().clone();
-    let info = shared.info.borrow().clone();
-    let uptime = shared
-        .started_at
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .map(|t: Instant| fmt_duration(t.elapsed().as_secs()));
-    let players = match (shared.query_addr(), &info) {
-        (Some(addr), Some(_)) => a2s::query_players(addr).await.ok(),
-        _ => None,
-    };
-
-    let color = match (&phase, &info) {
-        (Phase::Running, Some(_)) => GREEN,
-        (Phase::Crashed(_) | Phase::Stopping, _) => RED,
-        _ => YELLOW,
-    };
-    let mut embed = serenity::CreateEmbed::new()
-        .title(
-            info.as_ref()
-                .map_or("Left 4 Dead 2 server", |i| i.name.as_str()),
-        )
-        .color(color)
-        .field("State", phase.label(), true)
-        .field("Mode", s.mode.as_str(), true)
-        .field("Uptime", uptime.unwrap_or_else(|| "-".into()), true);
-    match &info {
-        Some(i) => {
-            embed = embed
-                .field("Map", shared.catalog().label(&i.map), true)
-                .field("Players", format!("{}/{}", i.players, i.max_players), true);
-        }
-        None if phase == Phase::Running => {
-            embed = embed.field(
-                "Queries",
-                format!("Not answering on UDP {}. See the container log.", s.port),
-                false,
-            );
-        }
-        None => {}
-    }
-    if let Some(players) = players.filter(|p| !p.is_empty()) {
-        let mut list = String::new();
-        for p in players.iter().take(20) {
-            let _ = writeln!(
-                list,
-                "{} | {} pts | {}",
-                p.name.replace('`', "'"),
-                p.score,
-                fmt_duration(
-                    Duration::try_from_secs_f32(p.seconds.max(0.0).floor())
-                        .map_or(u64::MAX, |duration| duration.as_secs())
-                )
-            );
-        }
-        embed = embed.field("Connected", format!("```\n{list}```"), false);
-    }
-    ctx.send(CreateReply::default().embed(embed)).await?;
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// /restart
-// ---------------------------------------------------------------------------
-
-/// Restart the game server (asks for force if players are connected)
-#[poise::command(slash_command)]
-async fn restart(
-    ctx: Context<'_>,
-    #[description = "Restart even if players are connected"] force: Option<bool>,
-) -> Result<()> {
-    let shared = ctx.data().app_state.clone();
-    let phase = shared.phase.borrow().clone();
-    if !phase.accepts_restart() {
-        ctx.send(
-            CreateReply::default()
-                .content(format!(
-                    "Can't restart right now: the server is {}.",
-                    phase.label().to_lowercase()
-                ))
-                .ephemeral(true),
-        )
-        .await?;
-        return Ok(());
-    }
-    let humans = shared.info.borrow().as_ref().map_or(0, |i| i.players);
-    if humans > 0 && !force.unwrap_or(false) {
-        ctx.send(
-            CreateReply::default()
-                .content(format!(
-                    "{humans} player(s) are connected. Run `/restart force:True` to restart anyway."
-                ))
-                .ephemeral(true),
-        )
-        .await?;
-        return Ok(());
-    }
-
-    let reply = ctx.say("Stopping the server...").await?;
-    if !stop_for_restart(&shared).await? {
-        reply
-            .edit(
-                ctx,
-                CreateReply::default()
-                    .content("The server did not stop within 60s. Check the container log."),
-            )
-            .await?;
-        return Ok(());
-    }
-    reply
-        .edit(
-            ctx,
-            CreateReply::default().content("Server stopped; starting it again..."),
-        )
-        .await?;
-    let text = wait_until_back(&shared).await;
-    reply
-        .edit(ctx, CreateReply::default().content(text))
-        .await?;
-    Ok(())
-}
-
-/// Ask the supervisor to restart the server and wait for the old process to
-/// stop. `false` means it did not stop within 60 seconds.
-///
-/// # Errors
-/// Returns an error if the supervisor's control channel is closed.
-pub async fn stop_for_restart(app_state: &AppState) -> Result<bool> {
-    let (done, stopped) = oneshot::channel();
-    app_state.control.send(Control::Restart { done }).await?;
-    Ok(timeout(Duration::from_secs(60), stopped).await.is_ok())
-}
-
-/// Wait up to 3 minutes for the restarted server to answer queries; the
-/// result is a sentence for the user.
-pub async fn wait_until_back(app_state: &AppState) -> String {
-    let mut info_rx = app_state.info.subscribe();
-    let back = timeout(
-        Duration::from_secs(180),
-        info_rx.wait_for(std::option::Option::is_some),
-    )
-    .await
-    .ok()
-    .and_then(|r| r.ok().and_then(|i| i.clone()));
-    match back {
-        Some(i) => format!(
-            "Back up on `{}` ({}/{} players).",
-            i.map, i.players, i.max_players
-        ),
-        None => {
-            "Restarted, but the server is not answering queries yet. Check `/status` in a minute."
-                .into()
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// /maps
-// ---------------------------------------------------------------------------
-
-/// Browse, add and delete custom maps with buttons and menus
-#[poise::command(slash_command)]
-async fn maps(ctx: Context<'_>) -> Result<()> {
-    crate::maps_panel::open(ctx).await
-}
-
 /// Cut `s` to at most `max` bytes without splitting a character.
 pub fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {
@@ -478,7 +286,7 @@ mod tests {
         let with_guild = contexts_of(&global_commands(true))?;
         let names: Vec<_> = with_guild.iter().map(|c| c.0.as_str()).collect();
         anyhow::ensure!(
-            names == ["status", "restart", "maps"],
+            names == ["status", "restart", "add-map", "set-map", "delete-map"],
             "unexpected commands: {names:?}"
         );
         for (name, install, contexts) in with_guild {
@@ -498,13 +306,5 @@ mod tests {
         let long = "Đêm Trắng ".repeat(20);
         let cut = clip(&long, 50);
         assert!(cut.len() <= 50 && cut.ends_with("..."));
-    }
-
-    #[test]
-    /// Durations use the appropriate units.
-    fn durations() {
-        assert_eq!(fmt_duration(5), "5s");
-        assert_eq!(fmt_duration(65), "1m 05s");
-        assert_eq!(fmt_duration(3720), "1h 02m");
     }
 }

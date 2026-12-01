@@ -1,0 +1,81 @@
+//! The slash commands, one file or folder each:
+//!
+//! | Command | Where |
+//! |---|---|
+//! | `/status` | `status.rs` |
+//! | `/restart` | `restart.rs` |
+//! | `/add-map` | `add/` (form, parsing, running, installing files, result text) |
+//! | `/set-map` | `set.rs` |
+//! | `/delete-map` | `delete.rs` |
+//!
+//! `/set-map` and `/delete-map` are one private message the admin clicks
+//! through; `session.rs` is the engine they share and pages campaigns 25 at a
+//! time, the most a Discord dropdown holds. Shared by the map commands:
+//! `installed.rs` (what is in `addons/`), `loaded.rs` (that plus the readable
+//! names and the server's state) and `screen.rs` (messages, buttons, paging).
+//! This file is the list of every command.
+//!
+//! Map screens show readable names only: file names, Workshop IDs and internal
+//! map names stay out of sight (see `names.rs`).
+
+mod add;
+mod delete;
+mod installed;
+mod loaded;
+mod restart;
+mod screen;
+mod session;
+mod set;
+mod status;
+#[cfg(test)]
+mod testing;
+
+#[cfg(test)]
+pub use add::{Done, add_workshop};
+#[cfg(test)]
+pub use installed::workshop_ids;
+pub use installed::{Campaign, group, list};
+
+use crate::bot::{Data, Error};
+
+/// Every slash command, in the order Discord lists them.
+pub fn all() -> Vec<poise::Command<Data, Error>> {
+    vec![
+        status::status(),
+        restart::restart(),
+        add::add_map(),
+        set::set_map(),
+        delete::delete_map(),
+    ]
+}
+
+/// Tests for the command list.
+#[cfg(test)]
+mod tests {
+    use anyhow::{Result, anyhow};
+
+    use super::*;
+
+    #[test]
+    /// Every command has a description Discord accepts, and `/add-map` says it restarts.
+    fn commands_are_described() -> Result<()> {
+        for command in all() {
+            let text = command
+                .description
+                .as_deref()
+                .ok_or_else(|| anyhow!("{} has no description", command.name))?;
+            anyhow::ensure!(
+                (1..=100).contains(&text.chars().count()),
+                "{}: description must be 1 to 100 characters: {text}",
+                command.name
+            );
+            if command.name == "add-map" {
+                anyhow::ensure!(
+                    text.to_lowercase().contains("restart"),
+                    "add-map should mention the restart: {text}"
+                );
+            }
+        }
+        Ok(())
+    }
+}

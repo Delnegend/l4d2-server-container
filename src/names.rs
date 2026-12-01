@@ -19,7 +19,7 @@ use std::time::SystemTime;
 
 use tracing::{info, warn};
 
-use crate::maps::{self, Campaign};
+use crate::commands::{self as maps, Campaign};
 use crate::state::AppState;
 use crate::vpk;
 
@@ -113,11 +113,6 @@ impl Catalog {
     /// All campaigns: the game's own, then installed addons.
     pub fn campaigns(&self) -> &[CampaignInfo] {
         &self.campaigns
-    }
-
-    /// How many of [`Catalog::campaigns`] are the game's own.
-    pub const fn stock_count(&self) -> usize {
-        self.stock
     }
 
     /// A readable label for an internal map name, like `Dead Center - 1: Hotel`.
@@ -426,7 +421,7 @@ mod tests {
             join_label("Dead Center", "1: Hotel"),
             "Dead Center - 1: Hotel"
         );
-        assert_eq!(catalog.stock_count(), 1);
+        assert_eq!(catalog.campaigns().len(), 1);
 
         let custom = CampaignInfo {
             title: "Jade Helm".into(),
@@ -493,7 +488,7 @@ mod tests {
         let addons = Path::new(&dir).join("left4dead2").join("addons");
         let custom = maps::group(maps::list(&addons).unwrap(), &HashMap::new());
         let catalog = Catalog::new(stock).with_custom(custom.iter().map(custom_info).collect());
-        for c in &catalog.campaigns()[catalog.stock_count()..] {
+        for c in catalog.campaigns().iter().filter(|c| c.custom) {
             let names: Vec<&str> = c.chapters.iter().map(|ch| ch.name.as_str()).collect();
             println!("installed: {} {names:?}", c.title);
             for ch in &c.chapters {
