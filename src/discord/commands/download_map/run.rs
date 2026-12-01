@@ -9,7 +9,7 @@ use tracing::info;
 
 use super::parse::Plan;
 use super::report::{changed_any, render_outcomes};
-use super::{ADD_TITLE, Progress};
+use super::{DOWNLOAD_TITLE, Progress};
 use crate::discord::clip;
 use crate::discord::commands::screen::busy;
 use crate::maps::install::{Done, Outcome, add, add_workshop, sanitize};
@@ -166,7 +166,7 @@ pub(super) async fn install(
             _ = tick.tick() => {
                 // Progress is best-effort; a failed edit must not stop the download.
                 let text = rx.borrow().clone();
-                let _ = progress.edit(busy(ADD_TITLE, &text)).await;
+                let _ = progress.edit(busy(DOWNLOAD_TITLE, &text)).await;
             }
         }
     };

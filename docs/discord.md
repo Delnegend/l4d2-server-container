@@ -51,7 +51,7 @@ There are two ways to reach it, and both can be on at once:
 | `DISCORD_TOKEN` | empty | Bot token. Empty turns the bot off; the game server runs either way. |
 | `DISCORD_ALLOWED_USERS` | empty | Comma-separated user IDs allowed to run commands. Empty means nobody (fails closed). |
 | `DISCORD_GUILD_ID` | empty | Give this one server its own copy of the commands, which appears immediately. Empty: the commands work in every server the bot is in, which can take a while to show up after a change. DMs work either way. |
-| `MAPS_MAX_SIZE_MB` | `4096` | Largest file `/add-map` downloads, and the most a ZIP may unpack to. |
+| `MAPS_MAX_SIZE_MB` | `4096` | Largest file `/download-map` downloads, and the most a ZIP may unpack to. |
 
 ## Developer Portal settings
 
@@ -87,19 +87,19 @@ logged with their name and ID.
 |---|---|
 | `/status` | State, mode, uptime, map, player count and the list of connected players (name, score, time on server). |
 | `/restart` | Stops the server cleanly and starts it again, then reports the map once it answers. Refuses while players are connected, or when the player count is unknown (the server is running but not answering queries), unless you pass `force:True`. A second restart asked for while one is under way is refused ("A restart is already in progress."). |
-| `/add-map` | Opens a form: paste Steam Workshop links or direct links, one per line. Installs them, then restarts the server if nobody is playing. |
-| `/set-map` | Switches the running server to another campaign or chapter: pick from the official campaigns and your installed ones. |
+| `/download-map` | Opens a form: paste Steam Workshop links or direct links, one per line. Installs them, then restarts the server if nobody is playing. |
+| `/change-map` | Switches the running server to another campaign or chapter: pick from the official campaigns and your installed ones. |
 | `/delete-map` | Deletes an installed custom campaign after you confirm. |
 
 **Every reply is private.** `/status` and `/restart` answer so that only you
 can see the reply, even in a server channel, because they show the server's
-name, the map and the players' names. `/set-map`, `/delete-map` and `/add-map`
+name, the map and the players' names. `/change-map`, `/delete-map` and `/download-map`
 are private too.
 
-`/set-map` and `/delete-map` answer with one private message that you click
+`/change-map` and `/delete-map` answer with one private message that you click
 through. Both list campaigns **25 a page**, the most a
 Discord dropdown holds, with **Previous** and **Next** buttons whenever there is
-more than one page. `/add-map` opens a form.
+more than one page. `/download-map` opens a form.
 
 Only the person who ran a command can use its message. It closes after 5 minutes
 without a click (or 14 minutes in total, since Discord stops allowing edits
@@ -123,7 +123,7 @@ the internal map names (`c1m1_hotel`) are not shown by these commands, by
 | Installed maps | The display names in their own campaign file, or "Chapter 1", "Chapter 2" and so on when they have none. |
 | Anything else | A map the bot has never heard of is shown by its internal name, since that is all there is. |
 
-### `/add-map`
+### `/download-map`
 
 Opens a form with one box. Paste one link or ID per line, up to 25, and mix them
 freely:
@@ -167,25 +167,25 @@ replaced (an update), and items Steam has removed or that have no download link
 are reported as skipped while the rest still install.
 
 **Limits on one run.** So a huge collection cannot fill the disk or tie the bot
-up, one `/add-map` run installs at most **50 Workshop items**. Anything past
+up, one `/download-map` run installs at most **50 Workshop items**. Anything past
 that (including required items and parts found along the way) is reported as
 skipped with the reason "too many items in one run". The items of one run may
 also add up to at most **4 times** `MAPS_MAX_SIZE_MB`; items that would go over
 are skipped with a message saying so. A collection that lists more than 500
-items is refused. Run `/add-map` again with the skipped ones to continue.
+items is refused. Run `/download-map` again with the skipped ones to continue.
 
 **Downloads that stall.** A download that is too slow is stopped with "the
 download is too slow": after the first 30 seconds it must average at least
 32 KiB/s, and a whole download may never take longer than the larger of 10
 minutes and the size limit at 64 KiB/s. This keeps one stuck server from
-blocking every other `/add-map` and `/delete-map`. A Workshop file whose size
+blocking every other `/download-map` and `/delete-map`. A Workshop file whose size
 does not match what Steam announced is rejected as incomplete.
 
 A ZIP with several VPKs installs all of them or none: if one is not a valid
 VPK, nothing from that ZIP is kept.
 
 **The server restarts by itself.** The game only reads its addons at startup, so
-new maps need a restart. `/add-map` does it for you as soon as something new is
+new maps need a restart. `/download-map` does it for you as soon as something new is
 installed (the command's description and the hint inside the form say so). It
 does not restart when:
 
@@ -225,7 +225,7 @@ Other notes:
   lists show without them and ask again the next time. A numbered file whose
   title is still unknown is listed as "Workshop map" (each one on its own).
 
-### `/set-map`
+### `/change-map`
 
 Pick a campaign (the official ones and yours, 25 a page), then a chapter from a
 dropdown numbered in play order. The running server moves to it.
@@ -240,7 +240,7 @@ answering queries).
 - A map you **added after the server started** cannot be loaded until the
   server restarts (the game only reads its addons at startup). It is marked
   "Restart needed", and its chapters cannot be picked until you run `/restart`.
-  (`/add-map` restarts for you unless players were connected.)
+  (`/download-map` restarts for you unless players were connected.)
 - If the server cannot find the map, or does not move in time, you are told and
   nothing else changes.
 - Switching only works while the server is running, not while it is starting,

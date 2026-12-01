@@ -2,8 +2,8 @@
 //! only place the engine mounts them from, and their grouping into campaigns.
 //! New or removed VPKs take effect on the next server restart.
 //!
-//! Shared by all three commands and by the name catalog; the commands that
-//! change what is installed (`add.rs`, `delete.rs`) own those operations.
+//! Shared by the map commands and by the name catalog. Installing is in
+//! `install.rs`, and deleting is part of the `/delete-map` command.
 //!
 //! Listing follows references/l4d2-maps.py.
 

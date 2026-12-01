@@ -1,4 +1,4 @@
-//! `/set-map`: switch the running server to another campaign or chapter.
+//! `/change-map`: switch the running server to another campaign or chapter.
 //!
 //! Pick a campaign from the official ones and the installed ones (25 a page),
 //! then a chapter from a dropdown. If players are connected the admin is asked
@@ -23,9 +23,9 @@ use crate::server::switch;
 use crate::state::Phase;
 
 /// Switch the running server to another map
-#[poise::command(slash_command, rename = "set-map")]
-pub async fn set_map(ctx: Context<'_>) -> Result<()> {
-    run_session(ctx, "Switch map", "/set-map", View::Play { page: 0 }).await
+#[poise::command(slash_command, rename = "change-map")]
+pub async fn change_map(ctx: Context<'_>) -> Result<()> {
+    run_session(ctx, "Switch map", "/change-map", View::Play { page: 0 }).await
 }
 
 /// The campaigns the chooser lists, with their index in the catalog: those
@@ -202,7 +202,7 @@ pub(super) fn confirm_switch_screen(
 
 impl Session<'_> {
     /// Carry out a press on one of the Switch map screens.
-    pub(super) async fn set_click(&mut self, action: &str, picked: Option<usize>) {
+    pub(super) async fn change_click(&mut self, action: &str, picked: Option<usize>) {
         match action {
             "playpick" => {
                 if let Some(index) = picked.filter(|&i| i < self.loaded.catalog.campaigns().len()) {
@@ -344,7 +344,7 @@ mod tests {
             back: Box::new(View::Play { page: 0 }),
         };
         let l = loaded(1, false);
-        let screen = render(&view, &l, &live, "1", false, "/set-map");
+        let screen = render(&view, &l, &live, "1", false, "/change-map");
         let embed = serde_json::to_string(&screen.embed).unwrap();
         let menu = serde_json::to_string(&screen.rows).unwrap();
         for k in 0..4 {
@@ -358,7 +358,7 @@ mod tests {
         );
         // Past the dropdown's limit, the message says some chapters are not shown.
         let long = loaded(1, true);
-        let over = render(&view, &long, &live, "1", false, "/set-map");
+        let over = render(&view, &long, &live, "1", false, "/change-map");
         assert!(
             serde_json::to_string(&over.embed)
                 .unwrap()
@@ -396,7 +396,7 @@ mod tests {
             },
         ];
         for (n, view) in views.iter().enumerate() {
-            let screen = render(view, &l, &live, "42:9", false, "/set-map");
+            let screen = render(view, &l, &live, "42:9", false, "/change-map");
             assert_hides_internal_names(&l, &screen, &format!("switch screen {n}"));
         }
     }
@@ -442,11 +442,11 @@ mod tests {
             back: Box::new(View::Play { page: 0 }),
         };
         assert!(
-            !has_dropdown(&render(&view, &l, &stale, "1", false, "/set-map")),
+            !has_dropdown(&render(&view, &l, &stale, "1", false, "/change-map")),
             "no chapter menu before a restart"
         );
         assert!(
-            has_dropdown(&render(&view, &l, &fresh, "1", false, "/set-map")),
+            has_dropdown(&render(&view, &l, &fresh, "1", false, "/change-map")),
             "a chapter menu after it"
         );
     }
@@ -464,7 +464,7 @@ mod tests {
         assert_eq!(pages, 3);
         let mut seen = HashSet::new();
         for page in 0..pages {
-            let screen = render(&View::Play { page }, &l, &live, "1", false, "/set-map");
+            let screen = render(&View::Play { page }, &l, &live, "1", false, "/change-map");
             let on_page = option_values(&screen);
             assert!(on_page.len() <= 25, "page {page} lists {}", on_page.len());
             seen.extend(on_page);
@@ -493,14 +493,21 @@ mod tests {
         assert_eq!(pages, 2);
         let mut seen = HashSet::new();
         for page in 0..pages {
-            let screen = render(&View::Play { page }, &l, &live, "1", false, "/set-map");
+            let screen = render(&View::Play { page }, &l, &live, "1", false, "/change-map");
             assert!(has_dropdown(&screen), "page {page} has no maps");
             seen.extend(option_values(&screen));
         }
         let expected: HashSet<String> = (0..60).step_by(2).map(|n| n.to_string()).collect();
         assert_eq!(seen, expected);
         // A page past the end shows the last one, which is never empty.
-        let past = render(&View::Play { page: 9 }, &l, &live, "1", false, "/set-map");
+        let past = render(
+            &View::Play { page: 9 },
+            &l,
+            &live,
+            "1",
+            false,
+            "/change-map",
+        );
         assert!(has_dropdown(&past));
         // Nothing playable at all says so.
         let none = Loaded::default();
@@ -510,7 +517,7 @@ mod tests {
             &live,
             "1",
             false,
-            "/set-map",
+            "/change-map",
         );
         assert!(!has_dropdown(&screen));
         assert_eq!(screen.rows.len(), 0);
@@ -524,7 +531,14 @@ mod tests {
             started: None,
         };
         let l = loaded(3, false);
-        let screen = render(&View::Play { page: 0 }, &l, &live, "1", false, "/set-map");
+        let screen = render(
+            &View::Play { page: 0 },
+            &l,
+            &live,
+            "1",
+            false,
+            "/change-map",
+        );
         assert_within_limits(&screen, "play screen with a huge status");
     }
 
@@ -545,7 +559,7 @@ mod tests {
     fn paging_buttons_follow_the_page() {
         let live = running();
         let l = loaded(30, false);
-        let page = |page| render(&View::Play { page }, &l, &live, "1", false, "/set-map");
+        let page = |page| render(&View::Play { page }, &l, &live, "1", false, "/change-map");
         assert_eq!(
             buttons(&page(0)),
             [("Previous".to_string(), true), ("Next".to_string(), false)]
@@ -556,7 +570,14 @@ mod tests {
         );
         // One page: no paging buttons at all.
         let few = loaded(3, false);
-        let screen = render(&View::Play { page: 0 }, &few, &live, "1", false, "/set-map");
+        let screen = render(
+            &View::Play { page: 0 },
+            &few,
+            &live,
+            "1",
+            false,
+            "/change-map",
+        );
         assert_eq!(screen.rows.len(), 1, "just the dropdown");
     }
 }

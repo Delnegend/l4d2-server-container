@@ -4,11 +4,11 @@
 //! |---|---|
 //! | `/status` | `status.rs` |
 //! | `/restart` | `restart.rs` |
-//! | `/add-map` | `add/` (form, parsing, running, installing files, result text) |
-//! | `/set-map` | `set.rs` |
-//! | `/delete-map` | `delete.rs` |
+//! | `/download-map` | `download_map/` (form, parsing, running, installing files, result text) |
+//! | `/change-map` | `change_map.rs` |
+//! | `/delete-map` | `delete_map.rs` |
 //!
-//! `/set-map` and `/delete-map` are one private message the admin clicks
+//! `/change-map` and `/delete-map` are one private message the admin clicks
 //! through; `session.rs` is the engine they share and pages campaigns 25 at a
 //! time, the most a Discord dropdown holds. Shared by the map commands:
 //! `loaded.rs` (the installed maps plus the readable names and the server's
@@ -19,13 +19,13 @@
 //! Map screens show readable names only: file names, Workshop IDs and internal
 //! map names stay out of sight (see `maps/names.rs`).
 
-mod add;
-mod delete;
+mod change_map;
+mod delete_map;
+mod download_map;
 mod loaded;
 mod restart;
 mod screen;
 mod session;
-mod set;
 mod status;
 #[cfg(test)]
 mod testing;
@@ -37,9 +37,9 @@ pub fn all() -> Vec<poise::Command<Data, Error>> {
     vec![
         status::status(),
         restart::restart(),
-        add::add_map(),
-        set::set_map(),
-        delete::delete_map(),
+        download_map::download_map(),
+        change_map::change_map(),
+        delete_map::delete_map(),
     ]
 }
 
@@ -51,7 +51,7 @@ mod tests {
     use super::*;
 
     #[test]
-    /// Every command has a description Discord accepts, and `/add-map` says it restarts.
+    /// Every command has a description Discord accepts, and `/download-map` says it restarts.
     fn commands_are_described() -> Result<()> {
         for command in all() {
             let text = command
@@ -63,10 +63,10 @@ mod tests {
                 "{}: description must be 1 to 100 characters: {text}",
                 command.name
             );
-            if command.name == "add-map" {
+            if command.name == "download-map" {
                 anyhow::ensure!(
                     text.to_lowercase().contains("restart"),
-                    "add-map should mention the restart: {text}"
+                    "download-map should mention the restart: {text}"
                 );
             }
         }

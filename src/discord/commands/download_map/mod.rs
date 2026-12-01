@@ -1,4 +1,4 @@
-//! `/add-map`: install maps from Steam Workshop links, Workshop IDs or direct
+//! `/download-map`: install maps from Steam Workshop links, Workshop IDs or direct
 //! links, then restart the server so they load.
 //!
 //! The command opens a form as its reply, with one field that takes a link or
@@ -27,13 +27,13 @@ use crate::state::Phase;
 /// How long the form may stay open before the command gives up waiting.
 const FORM_WAIT: Duration = Duration::from_mins(10);
 
-/// Title of the Add maps form. Kept short and plain; what submitting does is
+/// Title of the Download maps form. Kept short and plain; what submitting does is
 /// explained in the form's hint and in the panel's text.
-const ADD_TITLE: &str = "Add maps";
+const DOWNLOAD_TITLE: &str = "Download maps";
 /// Label of the form's one field (Discord allows 45 characters).
-const ADD_LABEL: &str = "Links or Workshop IDs, one per line";
+const DOWNLOAD_LABEL: &str = "Links or Workshop IDs, one per line";
 /// Greyed-out hint inside the empty field (Discord allows 100 characters).
-const ADD_HINT: &str = "https://steamcommunity.com/sharedfiles/filedetails/?id=...\nRestarts the server if nobody is playing.";
+const DOWNLOAD_HINT: &str = "https://steamcommunity.com/sharedfiles/filedetails/?id=...\nRestarts the server if nobody is playing.";
 
 /// Whether to restart the server by itself after maps were installed.
 #[derive(Debug, PartialEq, Eq)]
@@ -102,18 +102,21 @@ fn modal_text(submitted: &serenity::ModalInteraction) -> String {
 }
 
 /// Install maps from Workshop links or direct links, then restart the server if nobody is playing
-#[poise::command(slash_command, rename = "add-map")]
-pub async fn add_map(ctx: Context<'_>) -> Result<()> {
+#[poise::command(slash_command, rename = "download-map")]
+pub async fn download_map(ctx: Context<'_>) -> Result<()> {
     let poise::Context::Application(app) = ctx else {
         return Ok(());
     };
     let id = ctx.id().to_string();
-    let field =
-        serenity::CreateInputText::new(serenity::InputTextStyle::Paragraph, ADD_LABEL, "source")
-            .placeholder(ADD_HINT)
-            .max_length(4000)
-            .required(true);
-    let form = serenity::CreateModal::new(id.clone(), ADD_TITLE)
+    let field = serenity::CreateInputText::new(
+        serenity::InputTextStyle::Paragraph,
+        DOWNLOAD_LABEL,
+        "source",
+    )
+    .placeholder(DOWNLOAD_HINT)
+    .max_length(4000)
+    .required(true);
+    let form = serenity::CreateModal::new(id.clone(), DOWNLOAD_TITLE)
         .components(vec![serenity::CreateActionRow::InputText(field)]);
     // The form is the command's reply, so it has to go out within three seconds.
     app.interaction
@@ -150,10 +153,12 @@ async fn install_text(progress: &Progress<'_>, raw: &str) -> Result<()> {
     let plan = parse::parse_sources(raw);
     if plan.is_empty() {
         let text = "Paste at least one Steam Workshop link or ID, or a direct link to a .vpk or .zip, one per line.";
-        progress.edit(done_screen(ADD_TITLE, text, false)).await?;
+        progress
+            .edit(done_screen(DOWNLOAD_TITLE, text, false))
+            .await?;
         return Ok(());
     }
-    progress.edit(busy(ADD_TITLE, "Working...")).await?;
+    progress.edit(busy(DOWNLOAD_TITLE, "Working...")).await?;
     let fetcher = Fetcher::new()?;
     let (notice, changed) = run::install(progress, &fetcher, plan).await;
     // Keep the status line's names in step with what is installed.
@@ -168,7 +173,7 @@ async fn install_text(progress: &Progress<'_>, raw: &str) -> Result<()> {
         notice
     };
     progress
-        .edit(done_screen(ADD_TITLE, &text, changed))
+        .edit(done_screen(DOWNLOAD_TITLE, &text, changed))
         .await?;
     Ok(())
 }
@@ -198,12 +203,12 @@ async fn restart_after_install(progress: &Progress<'_>) -> String {
 async fn restart(progress: &Progress<'_>) -> String {
     let shared = &progress.ctx.data().app_state;
     let _ = progress
-        .edit(busy(ADD_TITLE, "Stopping the server..."))
+        .edit(busy(DOWNLOAD_TITLE, "Stopping the server..."))
         .await;
     match stop_for_restart(shared).await {
         Ok(true) => {
             let _ = progress
-                .edit(busy(ADD_TITLE, "Server stopped; starting it again..."))
+                .edit(busy(DOWNLOAD_TITLE, "Server stopped; starting it again..."))
                 .await;
             wait_until_back(shared).await
         }
@@ -249,13 +254,13 @@ mod tests {
     /// in the hint inside the field and in the command's description.
     #[test]
     fn the_add_form_is_plain_and_fits_discords_limits() {
-        assert_eq!(ADD_TITLE, "Add maps");
-        assert!(ADD_LABEL.chars().count() <= 45, "label");
+        assert_eq!(DOWNLOAD_TITLE, "Download maps");
+        assert!(DOWNLOAD_LABEL.chars().count() <= 45, "label");
         assert!(
-            ADD_HINT.chars().count() <= 100,
+            DOWNLOAD_HINT.chars().count() <= 100,
             "hint is {} characters",
-            ADD_HINT.chars().count()
+            DOWNLOAD_HINT.chars().count()
         );
-        assert!(ADD_HINT.contains("Restarts the server if nobody is playing"));
+        assert!(DOWNLOAD_HINT.contains("Restarts the server if nobody is playing"));
     }
 }

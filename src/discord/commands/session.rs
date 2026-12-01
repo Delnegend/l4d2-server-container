@@ -1,4 +1,4 @@
-//! The engine behind `/set-map` and `/delete-map`: one private message the
+//! The engine behind `/change-map` and `/delete-map`: one private message the
 //! admin clicks through, with a dropdown and buttons.
 //!
 //! The collector that catches clicks is registered once, before the first
@@ -20,7 +20,7 @@ use tracing::{debug, warn};
 
 use super::loaded::{Live, Loaded, live, load};
 use super::screen::{Screen, busy, done_screen};
-use super::{delete, set};
+use super::{change_map, delete_map};
 use crate::discord::{Context, clip};
 use crate::net::fetch::Fetcher;
 
@@ -32,19 +32,19 @@ const LIFETIME: Duration = Duration::from_mins(14);
 /// Screen currently shown.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum View {
-    /// `/set-map`: choose a campaign, one page of the catalog at a time.
+    /// `/change-map`: choose a campaign, one page of the catalog at a time.
     Play {
         /// Current zero-based page.
         page: usize,
     },
-    /// `/set-map`: choose a chapter of one campaign.
+    /// `/change-map`: choose a chapter of one campaign.
     PlayCampaign {
         /// Index into `Catalog::campaigns`.
         campaign: usize,
         /// The screen Back returns to.
         back: Box<Self>,
     },
-    /// `/set-map`: confirm switching the map while players are connected.
+    /// `/change-map`: confirm switching the map while players are connected.
     ConfirmSwitch {
         /// Index into `Catalog::campaigns`.
         campaign: usize,
@@ -189,21 +189,23 @@ pub(super) fn render(
     closed: bool,
     command: &str,
 ) -> Screen {
-    let chooser = || set::play_screen(loaded, 0, live, id);
+    let chooser = || change_map::play_screen(loaded, 0, live, id);
     let (embed, mut rows, footer) = match view {
-        View::Play { page } => set::play_screen(loaded, *page, live, id),
+        View::Play { page } => change_map::play_screen(loaded, *page, live, id),
         View::PlayCampaign { campaign, .. } => {
-            set::play_campaign_screen(loaded, *campaign, live, id).unwrap_or_else(chooser)
+            change_map::play_campaign_screen(loaded, *campaign, live, id).unwrap_or_else(chooser)
         }
         View::ConfirmSwitch {
             campaign,
             chapter,
             players,
             ..
-        } => set::confirm_switch_screen(loaded, *campaign, *chapter, *players, id)
+        } => change_map::confirm_switch_screen(loaded, *campaign, *chapter, *players, id)
             .unwrap_or_else(chooser),
-        View::Pick { page } => delete::pick_screen(loaded, *page, id),
-        View::ConfirmDelete { title, files, .. } => delete::confirm_delete_screen(title, files, id),
+        View::Pick { page } => delete_map::pick_screen(loaded, *page, id),
+        View::ConfirmDelete { title, files, .. } => {
+            delete_map::confirm_delete_screen(title, files, id)
+        }
     };
     let footer = if closed {
         rows.clear();
@@ -343,7 +345,7 @@ impl Session<'_> {
         }
         match self.view {
             View::Play { .. } | View::PlayCampaign { .. } | View::ConfirmSwitch { .. } => {
-                self.set_click(action, picked).await;
+                self.change_click(action, picked).await;
             }
             View::Pick { .. } | View::ConfirmDelete { .. } => {
                 self.delete_click(action, picked).await;

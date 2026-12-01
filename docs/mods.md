@@ -146,10 +146,10 @@ workshop tooling uses. VPKs there are real files on the volume: the overlay
 only adds symlinks next to them, and a game update unpacks over the install
 without deleting anything. A new VPK is picked up on the next restart.
 
-The easiest way is the Discord bot: `/add-map` opens a form that takes several
+The easiest way is the Discord bot: `/download-map` opens a form that takes several
 Steam Workshop links, IDs or collections (pulling in required items too) and
 direct links at once, one per line, checks each really is a VPK, and restarts
-the server when nobody is playing. `/set-map` switches the running server to
+the server when nobody is playing. `/change-map` switches the running server to
 another map and `/delete-map` removes one. See
 [discord.md](discord.md). Copying files in by hand works the same way:
 

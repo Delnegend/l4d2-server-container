@@ -288,7 +288,14 @@ mod tests {
         let with_guild = contexts_of(&global_commands(true))?;
         let names: Vec<_> = with_guild.iter().map(|c| c.0.as_str()).collect();
         anyhow::ensure!(
-            names == ["status", "restart", "add-map", "set-map", "delete-map"],
+            names
+                == [
+                    "status",
+                    "restart",
+                    "download-map",
+                    "change-map",
+                    "delete-map"
+                ],
             "unexpected commands: {names:?}"
         );
         for (name, install, contexts) in with_guild {

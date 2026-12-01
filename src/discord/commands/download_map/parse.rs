@@ -1,14 +1,14 @@
-//! Reading the text of the Add maps form: one link or ID per line.
+//! Reading the text of the Download maps form: one link or ID per line.
 
 use anyhow::Result;
 
 use crate::maps::install::name_from_url;
 use crate::maps::workshop;
 
-/// How many lines of the Add maps box are used; later ones are rejected.
+/// How many lines of the Download maps box are used; later ones are rejected.
 pub(super) const MAX_LINES: usize = 25;
 
-/// What a line of the Add maps box can be: a direct download or Workshop IDs.
+/// What a line of the Download maps box can be: a direct download or Workshop IDs.
 pub(super) enum Source {
     /// A direct download, with a file name to fall back on.
     Direct {
@@ -45,7 +45,7 @@ pub(super) fn parse_line(line: &str) -> Result<Source, &'static str> {
     Ok(Source::Workshop(ids))
 }
 
-/// Everything the Add maps box asked for.
+/// Everything the Download maps box asked for.
 #[derive(Default)]
 pub(super) struct Plan {
     /// Direct downloads as (URL, suggested file name), in the order given.
@@ -64,7 +64,7 @@ impl Plan {
     }
 }
 
-/// Split the text of the Add maps box into a plan: one link or ID per line,
+/// Split the text of the Download maps box into a plan: one link or ID per line,
 /// blank lines ignored, repeats dropped, and at most [`MAX_LINES`] lines used.
 pub(super) fn parse_sources(raw: &str) -> Plan {
     let mut plan = Plan::default();
