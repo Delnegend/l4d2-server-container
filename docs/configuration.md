@@ -16,7 +16,7 @@ Copy `.env.example` to `.env` and edit it. Compose passes each of these through.
 | `PORT` | `27015` | `-port` |
 | `STEAM_PORT` | `26901` | `-sport` |
 | `SERVER_NAME` | `Left 4 Dead 2 Dedicated Server` | `hostname` |
-| `RCON_PASSWORD` | `ChangeThisRcon123` | `rcon_password`. Change it. |
+| `RCON_PASSWORD` | `ChangeThisRcon123` | `rcon_password`. Change it. The Discord map switcher logs in to the server's remote console with this same value, so it keeps working whatever you set. |
 | `SERVER_PASSWORD` | `""` | `sv_password`. Leave empty; see below. |
 | `DEFAULT_MAP` | `c1m1_hotel` | `+map` |
 | `STEAM_GROUP_ID` | `""` | `sv_steamgroup`. Numeric ID, **not** the group URL. Empty disables group advertising. |
@@ -30,6 +30,7 @@ Copy `.env.example` to `.env` and edit it. Compose passes each of these through.
 | `DISCORD_ALLOWED_USERS` | `""` | Comma-separated Discord user IDs allowed to use the bot. Empty means nobody. |
 | `DISCORD_GUILD_ID` | `""` | Discord server ID that gets its own instant copy of the slash commands. Empty: they work in every server the bot is in. DMs with the bot work either way. |
 | `MAPS_MAX_SIZE_MB` | `4096` | Largest file the Discord maps panel will download, and the most a ZIP may unpack to. |
+| `RUST_LOG` | `""` | How much `l4d2d` logs, in the [`tracing` filter format](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html). Empty (or invalid) keeps the default, `warn,l4d2d=info`: this program at `info`, libraries at `warn`. `error` is quiet, `info` also shows the Discord library's connection lines. Does not affect the game server's own output. |
 
 ### Admin users
 

@@ -10,7 +10,7 @@ There are two ways to reach it, and both can be on at once:
 |---|---|---|
 | How it gets there | Invited to the server ("guild install") | Added to the admin's own account ("user install"); no shared server needed |
 | Who sees replies | The channel | Only the admin |
-| Bot's status line (map, players) | Visible in the member list | Not visible; use `/status` |
+| Bot's status line (map, players) | Visible in the member list | Not visible (see [Where you can see it](#where-you-can-see-it)); use `/status` |
 
 ## Setup
 
@@ -41,10 +41,10 @@ There are two ways to reach it, and both can be on at once:
 
    ```bash
    podman compose up -d
-   podman compose logs l4d2 | grep '\[Discord\]'
+   podman compose logs l4d2 | grep 'l4d2d::bot'
    ```
 
-   Normal: `Logged in as <bot name>; commands available in server <id>, and in DMs with the bot.`
+   Normal: `INFO l4d2d::bot: Logged in as <bot name>; commands available in server <id>, and in DMs with the bot.`
 
 | Variable | Default | Does |
 |---|---|---|
@@ -87,7 +87,7 @@ logged with their name and ID.
 |---|---|
 | `/status` | State, mode, uptime, map, player count and the list of connected players (name, score, time on server). |
 | `/restart` | Stops the server cleanly and starts it again, then reports the map once it answers. Refuses while players are connected unless you pass `force:True`. |
-| `/maps` | Opens the maps panel (below): browse, add and delete custom maps, and restart the server, all with buttons and a dropdown. Optionally takes a `file` to install straight away. |
+| `/maps` | Opens the maps panel (below): browse, add and delete custom maps, and restart the server, all with buttons and a dropdown. |
 
 ### The maps panel
 
@@ -96,20 +96,51 @@ Nothing is typed except the link you add.
 
 ```text
 list --pick a campaign--> details --Delete--> "Yes, delete" / Cancel
-  |
-  +-- Add maps  --> a box asks for a link --> progress --> back to the list
+  |                          \--Play--> pick a chapter --> server switches
+  +-- Switch map --> pick any campaign --> pick a chapter --> (asks first if players are connected) --> server switches
+  +-- Add maps  --> a box asks for links --> progress --> back to the list
   +-- Restart server --> (asks first if players are connected) --> back to the list
 ```
 
 | On screen | Does |
 |---|---|
-| Dropdown "Pick a campaign" | Opens that campaign: its files and sizes, and every chapter in play order with the start map marked. |
-| **Previous / Next** | Page through the campaigns, 6 per page. Only shown when there is more than one page. |
-| **Add maps** | Opens a box: paste a Steam Workshop link or ID (items or collections) or a direct link to a `.vpk` / `.zip`. Progress shows in the panel. |
+| Dropdown "Pick a campaign" | Opens that campaign: its size and every chapter in play order. |
+| **Switch map** | Lists the official campaigns and your installed ones. Pick a campaign, then a chapter, and the running server moves to it (see below). |
+| **Play** (on a campaign) | The same, starting from this campaign's chapters. |
+| **Previous / Next** | Page through the campaigns. Only shown when there is more than one page. |
+| **Add maps** | Opens a box: paste Steam Workshop links or IDs (items or collections) or direct links to a `.vpk` / `.zip`, **one per line**. Progress shows in the panel. |
 | **Refresh** | Rescans the folder, for files you copied in by hand. |
 | **Restart server** | Stops and starts the server. If players are connected it asks first and says how many. Turns blue after you change maps, as a reminder. |
-| **Delete** (on a campaign) | Asks "Yes, delete" or "Cancel", naming the files. Deleting removes every file of a multi-part campaign. |
-| **Back** / **Cancel** | Return to the list. |
+| **Delete** (on a campaign) | Asks "Yes, delete" or "Cancel", saying how many files go. Deleting removes every file of a multi-part campaign. |
+| **Back** / **Cancel** | Return to the previous screen. |
+
+**Only readable names are shown.** Campaigns and chapters appear by their
+display names, like "Dead Center" and "1: Hotel". File names, Workshop IDs and
+the internal map names (`c1m1_hotel`) are not shown anywhere in the panel, in
+`/status`, or in the bot's status line.
+
+**Where the names come from.**
+
+| Maps | Names |
+|---|---|
+| Dead Center, Dark Carnival, Swamp Fever, Hard Rain, The Parish | The game's own English text. |
+| The Passing, The Sacrifice, No Mercy, Crash Course, Death Toll, Dead Air, Blood Harvest, Cold Stream | The game install has no text for these, so the campaign titles come from a built-in table and each chapter is the internal name tidied up (`c8m4_interior` becomes "4: Interior"). Some read a little run together, like "Alpinecreek". |
+| Installed maps | The display names in their own campaign file, or "Chapter 1", "Chapter 2" and so on when they have none. |
+| Anything else | A map the panel has never heard of is shown by its internal name, since that is all there is. |
+
+**How switching works.** The program sends the server `changelevel` through its
+remote console (RCON), using the `RCON_PASSWORD` the server was started with,
+then waits up to 45 seconds for the server to report the new map. Players in
+the middle of a round are moved to it, so if anyone is connected the panel asks
+first and says how many.
+
+- A map you **added after the server started** cannot be loaded until the
+  server restarts (the game only reads its addons at startup). The panel says
+  so and disables **Play** for it; press **Restart server** first.
+- If the server cannot find the map, or does not move in time, the panel says
+  so and nothing else changes.
+- Switching only works while the server is running, not while it is starting,
+  restarting or installing.
 
 Changes to maps take effect when the server restarts, so after adding or
 deleting, press **Restart server** (or run `/restart`).
@@ -120,26 +151,46 @@ after 15) and leaves a read-only snapshot with the buttons removed. Run `/maps`
 again for a fresh one. Two panels can be open at once, but only one download or
 delete runs at a time; the other is told to try again.
 
-The **Add maps** box blocks the panel for up to 3 minutes while it is open,
-because Discord shows it in place of the buttons.
+A double-click is harmless: the second press of a button that has already done
+its job is ignored, so **Delete** or **Restart server** cannot run twice. The
+buttons on the next screen work normally, as many times as you like. The
+**Add maps** box does not freeze the panel; you can dismiss it and keep using
+the buttons.
 
-To install a file from your computer, attach it to the command instead:
-`/maps file:<your.vpk>`. Discord limits upload size, so big campaigns need a
-link.
+**Adding several at once.** The **Add maps** box takes one link or ID per
+line, as many as you like up to 25. Mix them freely:
 
-What **Add maps** accepts (and `/maps file:`):
+```text
+https://steamcommunity.com/sharedfiles/filedetails/?id=3845250632
+3843973219
+https://example.org/campaign.zip
+```
 
-| Input | Example | Result |
+| Each line can be | Example | Result |
 |---|---|---|
-| Steam Workshop link or ID | `https://steamcommunity.com/sharedfiles/filedetails/?id=3845250632`, or `3845250632` | Saved as `<id>.vpk`. Several IDs in one go work too. |
+| Steam Workshop link or ID | `https://steamcommunity.com/sharedfiles/filedetails/?id=3845250632`, or `3845250632` | Saved as `<id>.vpk`. |
 | Workshop collection | its link or ID | Every item in it, following collections inside collections (5 levels deep). |
 | Direct link | `https://example.org/campaign.zip` | A `.vpk`, or a `.zip` of VPKs. Kept under its own file name. |
-| Uploaded `file` (`/maps file:`) | a `.vpk` or `.zip` | Same as a direct link. |
+
+How a batch runs:
+
+- All the Workshop lines are looked up together as one batch, so an item that
+  appears twice, or that several campaigns require, is downloaded once. Then
+  each direct link is downloaded in turn. Progress shows in the panel, with
+  `(2/3)` style counters.
+- One bad line never stops the rest. Anything that is not a Workshop link or
+  ID, or a link starting with `http://` or `https://`, is reported as
+  skipped with the line it came from.
+- The result starts with a count (for example "2 installed, 1 skipped"),
+  followed by one line per map.
+- Blank lines and repeats are ignored. Lines past the 25th are skipped.
+- To install a file from your computer, put it online (or on a share you
+  control) and add its link. Uploading a file to Discord is not supported.
 
 For Workshop items it also installs:
 
 - each item's **Required items** (the panel on its Workshop page), and
-- for uploads titled like "Part 2/3", the other parts linked from the description.
+- for Workshop items titled like "Part 2/3", the other parts linked from the description.
 
 A Workshop item that is already installed with the same size is left alone, a
 different size is replaced (an update), and items Steam has removed or that
@@ -149,8 +200,8 @@ have no download link are reported as skipped while the rest still install.
 fails, it is retried through a built-in copy of
 [dpi-proxy](https://github.com/Delnegend/dpi-proxy), which gets past ISPs that
 block Steam by inspecting traffic. Nothing to configure. When it kicks in,
-the log shows `[Fetch] Direct request failed (...); retrying through
-dpi-proxy.` For a short time while a map download runs, it listens on
+the log shows `INFO l4d2d::fetch: Direct request failed (...); retrying
+through dpi-proxy.` For a short time while a map download runs, it listens on
 127.0.0.1 only.
 
 Other notes:
@@ -158,8 +209,8 @@ Other notes:
 - A direct link has to serve the file itself. Pages with a "click to download"
   button (most file hosts) return HTML, which is rejected with a message
   saying so.
-- A direct-link or uploaded file whose name is already installed is refused;
-  delete it first.
+- A direct link whose file name is already installed is refused (that line is
+  reported as skipped); delete the old one first.
 - Only regular `.vpk` files directly in `addons/` count as custom maps. The
   image's mod files are symlinks and never show up or get deleted.
 - Workshop titles in the panel come from Steam for files named after a
@@ -172,18 +223,40 @@ The bot's status line mirrors the server, refreshed every 15 seconds:
 
 | Bot shows | Meaning |
 |---|---|
-| Online, `c2m1_highway \| 3/8 players` | Running and answering queries. |
+| Online, `Dark Carnival - 1: Highway \| 3/8 players` | Running and answering queries. |
 | Idle, `Starting up` / `Restarting` | The engine is booting. Normal for 10 to 60 seconds. |
 | Idle, `Up, but not answering queries` | The process runs but answers no A2S query. See [troubleshooting.md](troubleshooting.md). |
 | Do not disturb, `Installing: part 2/5, 40%` | First start or update, downloading the server files. |
 | Do not disturb, `Crashed, restarting` | The engine exited on its own; it is started again after 10s. After 5 crashes in 10 minutes the container exits. |
 
+### Where you can see it
+
+The status shows in a **server's member list**, so the bot has to be a member
+of a server (the "In a server" install above). If you only added it to your own
+account, its profile shows a grey dot, "No Mutual Servers" and no status, even
+though the bot is online and answering commands: Discord has no server to show
+the status in. In that case use `/status`, which shows the same information on
+demand.
+
+To see it, add the bot to any server you can look at, for example a private
+one only you are in. Use the invite from step 2 of Setup (scopes `bot` and
+`applications.commands`, no permissions needed). It then appears under the
+member list with a green dot and the status line beneath its name.
+
+Discord limits what a bot can put in its status. A bot can only set an online
+state (online, idle or do not disturb) and one line of text. The richer
+"Rich Presence" you see on games (a picture, a timer, a party size, buttons)
+is not available to bots, so the map and player count go in that one line.
+
+To check the bot is sending its status, set `RUST_LOG=l4d2d=debug` and look for
+`Setting the bot's status to ...` lines in the log.
+
 ## If something is off
 
-- **No `[Discord]` line in the log:** `DISCORD_TOKEN` is not reaching the
+- **No `l4d2d::bot` line in the log:** `DISCORD_TOKEN` is not reaching the
   container. Check `.env` and recreate it.
-- **`The bot stopped: ...`:** usually a wrong or reset token. The game server
-  keeps running; fix the token and recreate the container.
+- **`ERROR l4d2d::bot: The bot stopped: ...`:** usually a wrong or reset token. The lines just above it (from `serenity::gateway`) say what Discord answered.
+  The game server keeps running; fix the token and recreate the container.
 - **Commands do not appear:** without `DISCORD_GUILD_ID` they can take a while.
   Set it to register them in your server instantly.
 - **No commands in the bot's DM:** the admin has not added the app to their

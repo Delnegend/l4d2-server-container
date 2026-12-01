@@ -7,11 +7,13 @@ The server can be perfectly healthy, map loaded, no errors, direct
 the Steam group list. Discovery depends on the server answering A2S queries, and
 several settings stop that *silently*.
 
-**Check the log first.** Within a minute or two of start-up the entrypoint prints:
+**Check the log first.** Within a minute or two of start-up `l4d2d` prints:
 
 ```text
-[Bootstrap] Self-check OK: server answers A2S queries on UDP 27015 (discoverable).
+ INFO l4d2d::supervisor: Self-check OK: server answers A2S queries on UDP 27015 (discoverable).
 ```
+
+Each line starts with its level (`INFO`, `WARN`, `ERROR`) and the part of the program that wrote it (`l4d2d::bootstrap`, `l4d2d::supervisor`, `l4d2d::bot`, `l4d2d::fetch`). The game server's own output has no such prefix. Add timestamps with `podman logs -t`, and change the detail with `RUST_LOG` (see [configuration.md](configuration.md)).
 
 If you see a `SELF-CHECK FAILED` block instead, the process is running but
 answering nothing. That block already lists the usual causes; the table below
@@ -82,7 +84,7 @@ Lines that matter:
 |---|---|
 | `Self-check OK: server answers A2S queries` | The server is discoverable. |
 | `SELF-CHECK FAILED` | Running but answering nothing. |
-| `[Bootstrap] WARNING: …/server.cfg differs from the rendered template` | Your hand-edits to `server.cfg` are about to be discarded. Move them to `server_custom.cfg`. |
+| `WARN l4d2d::bootstrap: …/server.cfg differs from the rendered template` | Your hand-edits to `server.cfg` are about to be discarded. Move them to `server_custom.cfg`. |
 | `exec: couldn't exec …` | An `exec` line in a config file. The engine resolves those against the install root on the volume; see [architecture.md](architecture.md#one-engine-quirk-worth-knowing). |
 | `[SM] Unable to load plugin "X": Could not find required plugin "left4dhooks"` | Expected until DHooks is added. See [eight-players.md](eight-players.md). |
 | `[SM] Unable to load plugin "X": unsupported feature set; code is too new` | The plugin is compiled against a newer SourceMod than this image ships. Check `SOURCEMOD_BRANCH`. |

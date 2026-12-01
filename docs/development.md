@@ -28,14 +28,21 @@ The container's main process is `l4d2d`, a Rust program in `src/`:
 |---|---|
 | `src/bootstrap.rs` | Install/update the server files, link mods, write admins and `server.cfg` |
 | `src/supervisor.rs` | Run the engine, restart it on crash or request, stop it cleanly, reap orphans |
+| `src/log.rs` | Logging setup: one `tracing` subscriber (level and module on each line, `RUST_LOG` to change the detail) and the banner for configuration errors. Log with `tracing::info!`, `warn!` and `error!`; there is no custom logging macro. |
 | `src/a2s.rs` | Server-browser queries (map, players) and the visibility self-check |
 | `src/bot.rs` | Discord slash commands and presence |
+| `src/names.rs` | The map catalog: every official and installed campaign with readable names, and the lookup from internal map name to label. Official names come from the game's own VPK text; see [discord.md](discord.md#the-maps-panel). |
+| `src/switch.rs`, `src/rcon.rs` | Switching the running server's map: a small Source RCON client (the address comes from the kernel's TCP table, because the engine only listens on one address) and the `changelevel` + wait-for-arrival logic |
 | `src/maps_panel.rs` | The interactive `/maps` panel: screens, button and dropdown handling, the Add modal. Screens are built by pure functions, and a test checks all of them against Discord's size limits. |
 | `src/maps.rs`, `src/vpk.rs` | Custom map install/list/delete, campaign grouping, reading VPK contents (maps, addoninfo, mission files) |
 | `src/workshop.rs` | Steam Workshop lookups: IDs, collections, required items, multi-part uploads |
 | `src/fetch.rs` | HTTP that retries through an embedded [dpi-proxy](https://github.com/Delnegend/dpi-proxy) (a git dependency pinned by commit) when the direct request fails |
 
 Tests that talk to real services are marked ignored, run them on purpose:
+`L4D2_PORT=<port> RCON_PASSWORD=<pw> [CMD=status] cargo test live_rcon -- --ignored --nocapture`
+and `PORT=<port> RCON_PASSWORD=<pw> MAP=<map> cargo test live_switch -- --ignored --nocapture`
+(a running server), `DATA_DIR=./data cargo test live_stock -- --ignored --nocapture`
+(the game's campaign names),
 `WORKSHOP=<id> cargo test live_ -- --ignored --nocapture` (Steam,
 including a download into a temporary folder), and `L4D2_PORT=27015` for the
 A2S query test against a running server.
