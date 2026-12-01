@@ -6,7 +6,7 @@ Download the configuration and start the server:
 
 ```bash
 # 1. Download compose configuration
-curl -fsSL https://raw.githubusercontent.com/Delnegend/l4d2-server-container/main/compose.yaml -o compose.yaml
+curl -fsSL https://raw.githubusercontent.com/Delnegend/l4d2-server-container/main/compose.yml -o compose.yml
 
 # 2. Start the server
 podman compose up -d

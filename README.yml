@@ -6,7 +6,7 @@ tagline: "Left 4 Dead 2 Linux dedicated server container with 8-player co-op sup
 
 badges:
   ci:
-    workflow: "ci.yaml"
+    workflow: "ci.yml"
     branch: "main"
   release: true
   license: true
@@ -16,7 +16,7 @@ quick_start: |
 
   ```bash
   # 1. Download configuration
-  curl -fsSL https://raw.githubusercontent.com/Delnegend/l4d2-server-container/main/compose.yaml -o compose.yaml
+  curl -fsSL https://raw.githubusercontent.com/Delnegend/l4d2-server-container/main/compose.yml -o compose.yml
 
   # 2. Start the server
   podman compose up -d
@@ -37,9 +37,8 @@ highlights:
 
 documentation:
   architecture: "Multi-stage build graph, cache optimization, and volume symlinking."
-  discord: "Discord control bot: setup, commands, and who may use it."
   development: "Prerequisites, building local images, running smoke tests, and contribution workflow."
-  deployment: "Deployment via Podman Compose or Docker Compose, container CLI, logs, and upgrades. See [configuration](docs/configuration.md), [8-player setup](docs/eight-players.md), [mods](docs/mods.md), [maintenance](docs/maintenance.md), and [troubleshooting](docs/troubleshooting.md)."
+  deployment: "Deployment via Podman Compose or Docker Compose, container CLI, logs, and upgrades. See [Discord](docs/discord.md), [configuration](docs/configuration.md), [8-player setup](docs/eight-players.md), [mods](docs/mods.md), [maintenance](docs/maintenance.md), and [troubleshooting](docs/troubleshooting.md)."
 
 license:
   type:

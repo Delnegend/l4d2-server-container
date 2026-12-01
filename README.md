@@ -18,7 +18,7 @@ Get your server running in less than 60 seconds:
 
 ```bash
 # 1. Download configuration
-curl -fsSL https://raw.githubusercontent.com/Delnegend/l4d2-server-container/main/compose.yaml -o compose.yaml
+curl -fsSL https://raw.githubusercontent.com/Delnegend/l4d2-server-container/main/compose.yml -o compose.yml
 
 # 2. Start the server
 podman compose up -d
@@ -41,9 +41,8 @@ Look for `Self-check OK: server answers A2S queries` in the log to confirm the s
 ## Documentation
 
 - **[Architecture](docs/architecture.md)**: Multi-stage build graph, cache optimization, and volume symlinking.
-- **[Discord](docs/discord.md)**: Discord control bot: setup, commands, and who may use it.
 - **[Development](docs/development.md)**: Prerequisites, building local images, running smoke tests, and contribution workflow.
-- **[Deployment](docs/deployment.md)**: Deployment via Podman Compose or Docker Compose, container CLI, logs, and upgrades. See [configuration](docs/configuration.md), [8-player setup](docs/eight-players.md), [mods](docs/mods.md), [maintenance](docs/maintenance.md), and [troubleshooting](docs/troubleshooting.md).
+- **[Deployment](docs/deployment.md)**: Deployment via Podman Compose or Docker Compose, container CLI, logs, and upgrades. See [Discord](docs/discord.md), [configuration](docs/configuration.md), [8-player setup](docs/eight-players.md), [mods](docs/mods.md), [maintenance](docs/maintenance.md), and [troubleshooting](docs/troubleshooting.md).
 
 ## License
 

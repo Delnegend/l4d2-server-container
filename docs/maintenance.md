@@ -37,7 +37,7 @@ Changing the manifest is what triggers the next download.
 
 ## Automated update checks
 
-`.github/workflows/updates.yaml` runs once a day and compares five pins
+`.github/workflows/updates.yml` runs once a day and compares five pins
 against upstream with `scripts/resolve-upstream.py`:
 
 | Pin | Upstream signal |
@@ -146,7 +146,7 @@ plugin compiled against 1.13 will not load on it.
 
 ## Releases and tags
 
-`.github/workflows/release.yaml` ships the image, and **nobody types a version
+`.github/workflows/release.yml` ships the image, and **nobody types a version
 number**. The version is derived from the commit history by
 [`ietf-tools/semver-action`](https://github.com/ietf-tools/semver-action), which
 reads the Conventional Commits since the last tag:
@@ -223,7 +223,7 @@ L4D2_VERSION=1.0.3 just push
 
 ### Vanilla server releases
 
-`.github/workflows/vanilla.yaml` checks for official Left 4 Dead 2 dedicated
+`.github/workflows/vanilla.yml` checks for official Left 4 Dead 2 dedicated
 server updates daily at 03:00 UTC (and on `workflow_dispatch`). Its purpose is
 to capture clean upstream server files for lean image builds without baking ~10 GB
 into the container image itself.

@@ -156,7 +156,7 @@ jobs:
 
 Stopping: on SIGTERM (`podman stop`, `compose down`) it types `quit` on the
 server console, then sends SIGTERM to the process group after 5s, then SIGKILL
-after another 5s. `compose.yaml` sets `stop_grace_period: 20s` so the runtime
+after another 5s. `compose.yml` sets `stop_grace_period: 20s` so the runtime
 does not cut that short.
 
 Under Kubernetes the `data` volume must be writable by UID 1000; the reference

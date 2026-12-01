@@ -108,7 +108,7 @@ jobs:
             `just verify` downloads both pinned manifests, boots the server and
             checks the plugin stack, so a green `Check (just verify)` is the
             proof. Merging does not publish: it lands on `main`, and releasing is
-            a separate run of `release.yaml`: the Sunday cron or a dispatch.
+            a separate run of `release.yml`: the Sunday cron or a dispatch.
 
             MetaMod and SourceMod are not pinned and need nothing here. The
             current drops on `${{ needs.resolve.outputs.sourcemod_branch }}` are
