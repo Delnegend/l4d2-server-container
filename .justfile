@@ -223,23 +223,31 @@ verify: check smoke
 
 
 # Language-agnostic version contract for Delnegend/actions/resolve-release.
+# The version lives in Cargo.toml (`package.version`) and is mirrored in
+# Cargo.lock. The release workflow calls `get` and `set`, then commits both.
 version action ver="":
     #!/usr/bin/env bash
     set -euo pipefail
+    current() {
+        python3 -c "import tomllib; print(tomllib.load(open('Cargo.toml', 'rb'))['package']['version'])"
+    }
     case "{{action}}" in
       get)
-        cat VERSION
+        current
         ;;
       set|bump)
-        [ -n "{{ver}}" ] || { echo "usage: just version set X.Y.Z" >&2; exit 1; }
         NEW="{{ver}}"
-        OLD="$(cat VERSION 2>/dev/null || true)"
+        [ -n "$NEW" ] || { echo "usage: just version set X.Y.Z" >&2; exit 1; }
+        [[ "$NEW" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "error: '$NEW' is not a plain X.Y.Z version" >&2; exit 1; }
+        OLD="$(current)"
         if [ "$NEW" = "$OLD" ]; then
-          echo "error: set $NEW is a no-op (VERSION unchanged)" >&2
+          echo "error: set $NEW is a no-op (version unchanged)" >&2
           exit 1
         fi
-        printf '%s\n' "$NEW" > VERSION
-        git diff -- VERSION
+        sed -i -E '0,/^version = ".*"/s//version = "'"$NEW"'"/' Cargo.toml
+        # Bring Cargo.lock's own entry along; every dependency stays as locked.
+        cargo update --workspace --quiet
+        git diff --stat -- Cargo.toml Cargo.lock
         ;;
       *) echo "usage: just version get|set X.Y.Z" >&2; exit 1 ;;
     esac

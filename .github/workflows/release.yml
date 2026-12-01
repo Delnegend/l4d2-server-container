@@ -74,8 +74,8 @@ jobs:
           ref: ${{ inputs.ref }}
           dry-run: ${{ inputs.dry-run }}
           gate-sha: ${{ github.sha }}
-          # The maintainer-owned release version lives in VERSION and is
-          # injected into the image as the SERVER_VERSION build argument.
+          # The release version lives in Cargo.toml (mirrored in Cargo.lock) and
+          # is injected into the image as the SERVER_VERSION build argument.
           semver-bump: ${{ steps.semver.outputs.bump }}
           semver-current: ${{ steps.semver.outputs.current }}
           semver-next: ${{ steps.semver.outputs.next }}

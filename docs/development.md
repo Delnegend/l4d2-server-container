@@ -50,6 +50,18 @@ A2S query test against a running server.
 To move to a newer dpi-proxy, change `rev` in `Cargo.toml` to the new
 commit and run `cargo update -p dpi-proxy`.
 
+## Versioning and releases
+
+The version is `package.version` in `Cargo.toml`, mirrored in `Cargo.lock`; there
+is no separate version file. `just version get` prints it. Releases are cut by
+the release workflow, which works out the next version from the commit messages,
+runs `just version set X.Y.Z` (it rewrites both files and nothing else), commits
+them, tags `vX.Y.Z` and builds the image with the same number as the
+`SERVER_VERSION` build argument. Do not edit the version by hand: the workflow
+refuses a version that is not ahead of the latest tag.
+
+The same number is what `l4d2d` prints when it starts (`l4d2d 1.6.4`).
+
 ## Contribution Workflow
 
 1. Create a topic branch off `main`.
