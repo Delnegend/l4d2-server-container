@@ -11,7 +11,7 @@ use poise::CreateReply;
 use poise::serenity_prelude as serenity;
 use tokio::sync::{Mutex, oneshot};
 use tokio::time::timeout;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::a2s;
 use crate::config::Discord;
@@ -222,6 +222,7 @@ async fn presence_loop(ctx: serenity::Context, app_state: Arc<AppState>) {
         if last.as_ref() != Some(&current) {
             let (text, status) = current.clone();
             let text = clip(&text, 128);
+            debug!("Setting the bot's status to {status:?}: {text}");
             ctx.set_presence(Some(serenity::ActivityData::custom(text)), status);
             last = Some(current);
             // Presence updates are rate limited; never send more than one per 5s.
