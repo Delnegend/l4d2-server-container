@@ -64,27 +64,7 @@ pub fn has_signature(head: &[u8]) -> bool {
 /// Inspect an addon archive for its maps, title, and campaign definition.
 pub fn inspect(path: &Path) -> Result<Summary> {
     let mut file = File::open(path)?;
-    let mut head = [0u8; 12];
-    file.read_exact(&mut head)
-        .context("file too short for a VPK header")?;
-    if !has_signature(&head) {
-        bail!("not a VPK file");
-    }
-    let version = u32::from_le_bytes(head.get(4..8).context("missing version")?.try_into()?);
-    let tree_size = u32::from_le_bytes(head.get(8..12).context("missing tree size")?.try_into()?);
-    let header_len: u64 = match version {
-        1 => 12,
-        2 => 28,
-        v => bail!("unsupported VPK version {v}"),
-    };
-    if tree_size > MAX_TREE {
-        bail!("VPK directory is implausibly large");
-    }
-    file.seek(SeekFrom::Start(header_len))?;
-    let mut tree = vec![0u8; usize::try_from(tree_size)?];
-    file.read_exact(&mut tree)
-        .context("VPK directory is truncated")?;
-    let data_start = header_len.saturating_add(u64::from(tree_size));
+    let (tree, data_start) = read_tree(&mut file)?;
 
     let mut summary = Summary::default();
     let mut addoninfo: Option<Entry> = None;
@@ -131,6 +111,123 @@ pub fn inspect(path: &Path) -> Result<Summary> {
         summary.mission = Some(Mission { key, title, maps });
     }
     Ok(summary)
+}
+
+/// Read a VPK's header and directory tree. Also returns where the archive's
+/// own data section starts.
+fn read_tree(file: &mut File) -> Result<(Vec<u8>, u64)> {
+    let mut head = [0u8; 12];
+    file.read_exact(&mut head)
+        .context("file too short for a VPK header")?;
+    if !has_signature(&head) {
+        bail!("not a VPK file");
+    }
+    let version = u32::from_le_bytes(head.get(4..8).context("missing version")?.try_into()?);
+    let tree_size = u32::from_le_bytes(head.get(8..12).context("missing tree size")?.try_into()?);
+    let header_len: u64 = match version {
+        1 => 12,
+        2 => 28,
+        v => bail!("unsupported VPK version {v}"),
+    };
+    if tree_size > MAX_TREE {
+        bail!("VPK directory is implausibly large");
+    }
+    file.seek(SeekFrom::Start(header_len))?;
+    let mut tree = vec![0u8; usize::try_from(tree_size)?];
+    file.read_exact(&mut tree)
+        .context("VPK directory is truncated")?;
+    Ok((tree, header_len.saturating_add(u64::from(tree_size))))
+}
+
+/// Largest single file [`read_from_set`] will load.
+const MAX_SET_FILE: u32 = 16 * 1024 * 1024;
+
+/// Read one file out of a game's archive set: `pak01_dir.vpk` holds the
+/// directory and `pak01_000.vpk`, `pak01_001.vpk`, ... hold the data.
+/// `wanted` is a path inside the archive such as `resource/x.txt`; the match
+/// ignores case. `Ok(None)` means the archive has no such file.
+pub fn read_from_set(dir_vpk: &Path, wanted: &str) -> Result<Option<Vec<u8>>> {
+    let mut file = File::open(dir_vpk)?;
+    let (tree, data_start) = read_tree(&mut file)?;
+    let wanted = wanted.to_lowercase();
+    let mut cur = Cursor { buf: &tree, pos: 0 };
+    let mut found: Option<Entry> = None;
+    'walk: loop {
+        let ext = cur.cstr()?;
+        if ext.is_empty() {
+            break;
+        }
+        loop {
+            let dir = cur.cstr()?;
+            if dir.is_empty() {
+                break;
+            }
+            loop {
+                let name = cur.cstr()?;
+                if name.is_empty() {
+                    break;
+                }
+                let entry = cur.entry()?;
+                let dir = dir.trim();
+                let path = if dir.is_empty() {
+                    format!("{name}.{ext}")
+                } else {
+                    format!("{dir}/{name}.{ext}")
+                };
+                if path.to_lowercase() == wanted {
+                    found = Some(entry);
+                    break 'walk;
+                }
+            }
+        }
+    }
+    let Some(entry) = found else {
+        return Ok(None);
+    };
+    let mut bytes = entry.preload;
+    if entry.length > 0 {
+        if entry.length > MAX_SET_FILE {
+            bail!("{wanted} is implausibly large");
+        }
+        let mut data = vec![0u8; usize::try_from(entry.length)?];
+        if entry.archive_index == IN_THIS_FILE {
+            file.seek(SeekFrom::Start(
+                data_start.saturating_add(u64::from(entry.offset)),
+            ))?;
+            file.read_exact(&mut data)?;
+        } else {
+            let stem = dir_vpk
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix("_dir.vpk"))
+                .context("not a *_dir.vpk archive")?;
+            let sibling = dir_vpk.with_file_name(format!("{stem}_{:03}.vpk", entry.archive_index));
+            let mut archive = File::open(&sibling)
+                .with_context(|| format!("missing archive {}", sibling.display()))?;
+            archive.seek(SeekFrom::Start(u64::from(entry.offset)))?;
+            archive.read_exact(&mut data)?;
+        }
+        bytes.extend_from_slice(&data);
+    }
+    Ok(Some(bytes))
+}
+
+/// Every `"key" "value"` pair in a Valve `KeyValues` file (nesting ignored),
+/// keyed by the lowercased key. Used for the game's localization files.
+pub fn kv_pairs(text: &str) -> std::collections::HashMap<String, String> {
+    let tokens = kv_tokens(text);
+    let mut pairs = std::collections::HashMap::new();
+    let mut i = 0usize;
+    while let Some(token) = tokens.get(i) {
+        match (token, tokens.get(i.saturating_add(1))) {
+            (Some(key), Some(Some(value))) => {
+                pairs.insert(key.to_lowercase(), value.clone());
+                i = i.saturating_add(2);
+            }
+            _ => i = i.saturating_add(1),
+        }
+    }
+    pairs
 }
 
 /// An entry's full contents (preload bytes plus the data section), as text.

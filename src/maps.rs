@@ -30,17 +30,26 @@ pub struct MapFile {
     pub maps: Vec<String>,
     /// Campaign mission metadata, if present.
     pub mission: Option<Mission>,
+    /// When the file was last written. A file newer than the running server
+    /// has not been loaded by it yet.
+    pub modified: Option<std::time::SystemTime>,
 }
 
 impl MapFile {
     /// Build an installed file record from inspected metadata.
-    fn new(file: String, size: u64, summary: vpk::Summary) -> Self {
+    fn new(
+        file: String,
+        size: u64,
+        modified: Option<std::time::SystemTime>,
+        summary: vpk::Summary,
+    ) -> Self {
         Self {
             file,
             size,
             title: summary.title,
             maps: summary.maps,
             mission: summary.mission,
+            modified,
         }
     }
 
@@ -82,7 +91,12 @@ pub fn list(addons: &Path) -> Result<Vec<MapFile>> {
             continue;
         }
         let summary = vpk::inspect(&entry.path()).unwrap_or_default();
-        out.push(MapFile::new(name, meta.len(), summary));
+        out.push(MapFile::new(
+            name,
+            meta.len(),
+            meta.modified().ok(),
+            summary,
+        ));
     }
     out.sort_by(|a, b| vpk::natural_cmp(&a.file, &b.file));
     Ok(out)
@@ -105,8 +119,8 @@ pub struct CampaignFile {
     pub file: String,
     /// File size in bytes.
     pub size: u64,
-    /// The Workshop title, when the file is named after a Workshop ID.
-    pub steam_title: Option<String>,
+    /// When the file was last written.
+    pub modified: Option<std::time::SystemTime>,
 }
 
 /// One campaign: a single VPK, or the parts of a multi-part upload.
@@ -212,7 +226,7 @@ pub fn group(files: Vec<MapFile>, steam_titles: &HashMap<String, String>) -> Vec
         pending.campaign.files.push(CampaignFile {
             file: f.file,
             size: f.size,
-            steam_title,
+            modified: f.modified,
         });
     }
     order
@@ -347,7 +361,8 @@ pub async fn add_workshop(
     let total = items.len();
     let mut out = Vec::new();
     for (n, item) in items.into_iter().enumerate() {
-        let label = format!("{} ({})", item.title, item.id);
+        // The title is enough: the Workshop ID is not something to show.
+        let label = item.title.clone();
         let result = install_workshop_item(
             addons,
             &incoming,
@@ -439,7 +454,12 @@ async fn install_workshop_item(
         let summary = vpk::inspect(&part).context("the download is not a valid VPK")?;
         let meta = fs::metadata(&part)?;
         fs::rename(&part, &target)?;
-        Ok(MapFile::new(file, meta.len(), summary))
+        Ok(MapFile::new(
+            file,
+            meta.len(),
+            meta.modified().ok(),
+            summary,
+        ))
     })
     .await??;
     Ok(if existed {
@@ -489,7 +509,12 @@ fn install_download(
             vpk::inspect(&path).with_context(|| format!("`{name}` is not a valid VPK"))?;
         let meta = fs::metadata(&path)?;
         fs::rename(&path, addons.join(&name))?;
-        installed.push(MapFile::new(name, meta.len(), summary));
+        installed.push(MapFile::new(
+            name,
+            meta.len(),
+            meta.modified().ok(),
+            summary,
+        ));
     }
     Ok(installed)
 }
@@ -663,6 +688,7 @@ mod tests {
             title: title.map(str::to_string),
             maps: maps.iter().map(std::string::ToString::to_string).collect(),
             mission,
+            modified: None,
         }
     }
 

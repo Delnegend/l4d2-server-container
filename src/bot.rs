@@ -15,6 +15,7 @@ use tracing::{error, info, warn};
 
 use crate::a2s;
 use crate::config::Discord;
+use crate::names::Catalog;
 use crate::state::{AppState, Control, Phase};
 
 /// Embed color for a healthy server.
@@ -182,11 +183,20 @@ async fn on_error(error: poise::FrameworkError<'_, Data, Error>) {
 // ---------------------------------------------------------------------------
 
 /// Derive the Discord presence from the server state and query data.
-fn presence(phase: &Phase, info: Option<&a2s::Info>) -> (String, serenity::OnlineStatus) {
+fn presence(
+    phase: &Phase,
+    info: Option<&a2s::Info>,
+    catalog: &Catalog,
+) -> (String, serenity::OnlineStatus) {
     use serenity::OnlineStatus::{DoNotDisturb, Idle, Online};
     match (phase, info) {
         (Phase::Running, Some(i)) => (
-            format!("{} | {}/{} players", i.map, i.players, i.max_players),
+            format!(
+                "{} | {}/{} players",
+                catalog.label(&i.map),
+                i.players,
+                i.max_players
+            ),
             Online,
         ),
         (Phase::Running, None) => ("Up, but not answering queries".into(), Idle),
@@ -207,7 +217,7 @@ async fn presence_loop(ctx: serenity::Context, app_state: Arc<AppState>) {
         let current = {
             let phase = phase_rx.borrow_and_update().clone();
             let info = info_rx.borrow_and_update().clone();
-            presence(&phase, info.as_ref())
+            presence(&phase, info.as_ref(), &app_state.catalog())
         };
         if last.as_ref() != Some(&current) {
             let (text, status) = current.clone();
@@ -273,11 +283,9 @@ async fn status(ctx: Context<'_>) -> Result<()> {
         .field("Uptime", uptime.unwrap_or_else(|| "-".into()), true);
     match &info {
         Some(i) => {
-            embed = embed.field("Map", format!("`{}`", i.map), true).field(
-                "Players",
-                format!("{}/{}", i.players, i.max_players),
-                true,
-            );
+            embed = embed
+                .field("Map", shared.catalog().label(&i.map), true)
+                .field("Players", format!("{}/{}", i.players, i.max_players), true);
         }
         None if phase == Phase::Running => {
             embed = embed.field(

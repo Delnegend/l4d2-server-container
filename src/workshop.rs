@@ -404,7 +404,7 @@ mod live {
         Ok(())
     }
 
-    /// Downloads for real into a temp dir: `WORKSHOP=<id> cargo test live_install -- --ignored --nocapture`.
+    /// Downloads for real into a temp dir (or `KEEP_DIR`, which is left in place): `WORKSHOP=<id> cargo test live_install -- --ignored --nocapture`.
     #[tokio::test]
     #[ignore = "downloads from the real Steam; set WORKSHOP"]
     async fn live_install() -> Result<()> {
@@ -412,7 +412,11 @@ mod live {
         let input = std::env::var("WORKSHOP").context("set WORKSHOP")?;
         let ids = expand(&f, &extract_ids(&input)).await;
         let items = with_required(&f, details(&f, &ids).await?, |n| println!("{n}")).await?;
-        let dir = std::env::temp_dir().join(format!("l4d2d-live-{}", std::process::id()));
+        let keep = std::env::var("KEEP_DIR").ok();
+        let dir = keep.as_ref().map_or_else(
+            || std::env::temp_dir().join(format!("l4d2d-live-{}", std::process::id())),
+            std::path::PathBuf::from,
+        );
         std::fs::create_dir_all(&dir)?;
         let mut last = String::new();
         let outcomes = crate::maps::add_workshop(&dir, &f, items, 1 << 30, |s| last = s).await;
@@ -441,7 +445,9 @@ mod live {
             );
         }
         println!("workshop ids on disk: {ids:?}");
-        std::fs::remove_dir_all(&dir)?;
+        if keep.is_none() {
+            std::fs::remove_dir_all(&dir)?;
+        }
         Ok(())
     }
 

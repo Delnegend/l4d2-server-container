@@ -70,6 +70,8 @@ pub struct Settings {
     pub default_map: String,
     /// Optional client password.
     pub server_password: String,
+    /// The server's remote console password, the same one `server.cfg` gets.
+    pub rcon_password: String,
     /// Steam group allowed to find the server.
     pub steam_group_id: String,
     /// Whether the Steam group is exclusive.
@@ -242,6 +244,7 @@ impl Settings {
             steam_port: var_or("STEAM_PORT", "26901"),
             default_map: var_or("DEFAULT_MAP", "c1m1_hotel"),
             server_password: var_or("SERVER_PASSWORD", ""),
+            rcon_password: template_value("RCON_PASSWORD").unwrap_or_default(),
             steam_group_id: var_or("STEAM_GROUP_ID", ""),
             steam_group_exclusive: var_or("STEAM_GROUP_EXCLUSIVE", "0"),
             admin_users: var_or("ADMIN_USERS", ""),

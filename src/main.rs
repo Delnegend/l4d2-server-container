@@ -24,10 +24,16 @@ mod log;
 mod maps;
 /// Maintain the Discord maps panel.
 mod maps_panel;
+/// Give maps readable names.
+mod names;
+/// Talk to the server's remote console.
+mod rcon;
 /// Share application state.
 mod state;
 /// Supervise the engine process.
 mod supervisor;
+/// Move the running server to another map.
+mod switch;
 /// Read VPK archives.
 mod vpk;
 /// Manage Steam Workshop content.
@@ -95,6 +101,7 @@ async fn main() -> ExitCode {
         }
     }
 
+    names::init(&shared).await;
     let code = supervisor::run(shared, control_rx, shutdown_rx).await;
     ExitCode::from(u8::try_from(code).unwrap_or(1))
 }

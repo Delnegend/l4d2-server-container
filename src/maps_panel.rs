@@ -15,7 +15,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
 use futures_util::StreamExt as _;
@@ -33,7 +34,9 @@ use crate::bot::{Context, GREEN, RED, YELLOW, clip, stop_for_restart, wait_until
 use crate::download::human_size;
 use crate::fetch::Fetcher;
 use crate::maps::{self, Campaign};
+use crate::names::{self, CampaignInfo, Catalog};
 use crate::state::{AppState, Phase};
+use crate::switch;
 use crate::workshop;
 
 /// Campaigns shown per page (and offered in the dropdown).
@@ -53,15 +56,36 @@ enum View {
     List,
     /// Index into `Panel::campaigns`.
     Detail(usize),
-    /// Exactly the files shown on the confirmation screen are deleted.
+    /// Exactly the files behind the confirmation screen are deleted.
     ConfirmDelete {
         /// Name of the campaign being deleted.
         title: String,
-        /// Files and sizes presented for confirmation.
+        /// File names (never shown) and sizes behind the confirmation.
         files: Vec<(String, u64)>,
     },
     /// Confirm a restart while players are connected.
     ConfirmRestart {
+        /// Number of connected players.
+        players: u8,
+    },
+    /// Choose which campaign to switch to, one page of the catalog at a time.
+    Play {
+        /// Current zero-based page.
+        page: usize,
+    },
+    /// Choose a chapter of one campaign to switch to.
+    PlayCampaign {
+        /// Index into `Catalog::campaigns`.
+        campaign: usize,
+        /// The screen Back returns to.
+        back: Box<Self>,
+    },
+    /// Confirm switching the map while players are connected.
+    ConfirmSwitch {
+        /// Index into `Catalog::campaigns`.
+        campaign: usize,
+        /// Index into that campaign's chapters.
+        chapter: usize,
         /// Number of connected players.
         players: u8,
     },
@@ -86,6 +110,8 @@ struct Panel {
     notice: Option<String>,
     /// The panel changed maps since the server last started.
     restart_pending: bool,
+    /// Every campaign the server could switch to, with readable names.
+    catalog: Arc<Catalog>,
 }
 
 impl Panel {
@@ -137,11 +163,51 @@ fn status_line(app_state: &AppState) -> String {
     let info = app_state.info.borrow().clone();
     match (&phase, &info) {
         (Phase::Running, Some(i)) => format!(
-            "Server: **Running** on `{}`, {}/{} players",
-            i.map, i.players, i.max_players
+            "Server: **Running** on {}, {}/{} players",
+            app_state.catalog().label(&i.map),
+            i.players,
+            i.max_players
         ),
         _ => format!("Server: **{}**", phase.label()),
     }
+}
+
+/// What the screens need to know about the running server.
+#[derive(Default)]
+struct Live {
+    /// The server's state as one line.
+    status: String,
+    /// When the server process started, if it is running.
+    started: Option<SystemTime>,
+}
+
+/// Gather what the screens show about the running server.
+fn live(app_state: &AppState) -> Live {
+    let since = *app_state
+        .started_at
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Live {
+        status: status_line(app_state),
+        started: since.and_then(|at| SystemTime::now().checked_sub(at.elapsed())),
+    }
+}
+
+/// Whether the server has loaded a campaign. An addon written after the
+/// server started is not loaded until the server restarts.
+fn is_loaded(campaign: &CampaignInfo, started: Option<SystemTime>) -> bool {
+    match (campaign.custom, campaign.newest_file, started) {
+        (true, Some(newest), Some(started)) => newest <= started,
+        _ => true,
+    }
+}
+
+/// The catalog entry for installed campaign number `i` of the panel's list.
+fn info_for(panel: &Panel, i: usize) -> Option<&CampaignInfo> {
+    panel
+        .catalog
+        .campaigns()
+        .get(panel.catalog.stock_count().saturating_add(i))
 }
 
 // ---------------------------------------------------------------------------
@@ -190,16 +256,27 @@ fn busy(text: &str) -> Screen {
     }
 }
 
+/// Most options a dropdown can hold, per Discord.
+const MENU_MAX: usize = 25;
+
 /// Render the current view, optionally removing controls when closed.
-fn render(view: &View, panel: &Panel, status: &str, id: &str, closed: bool) -> Screen {
+fn render(view: &View, panel: &Panel, live: &Live, id: &str, closed: bool) -> Screen {
+    let list = || list_screen(panel, live, id);
     let (embed, mut rows, footer) = match view {
-        View::Detail(i) => panel.campaigns.get(*i).map_or_else(
-            || list_screen(panel, status, id),
-            |campaign| detail_screen(campaign, status, id),
-        ),
+        View::Detail(i) => panel.campaigns.get(*i).map_or_else(list, |campaign| {
+            detail_screen(campaign, info_for(panel, *i), live, id)
+        }),
         View::ConfirmDelete { title, files } => confirm_delete_screen(title, files, id),
         View::ConfirmRestart { players } => confirm_restart_screen(*players, id),
-        View::List => list_screen(panel, status, id),
+        View::Play { page } => play_screen(panel, *page, live, id),
+        View::PlayCampaign { campaign, .. } => play_campaign_screen(panel, *campaign, live, id)
+            .unwrap_or_else(|| play_screen(panel, 0, live, id)),
+        View::ConfirmSwitch {
+            campaign,
+            chapter,
+            players,
+        } => confirm_switch_screen(panel, *campaign, *chapter, *players, id).unwrap_or_else(list),
+        View::List => list(),
     };
     let footer = if closed {
         rows.clear();
@@ -217,25 +294,44 @@ fn render(view: &View, panel: &Panel, status: &str, id: &str, closed: bool) -> S
 /// Rendered embed, components, and optional footer.
 type Parts = (CreateEmbed, Vec<CreateActionRow>, Option<String>);
 
-/// Summarize the files and chapters in a campaign.
-fn campaign_summary(c: &Campaign) -> String {
-    let size: u64 = c.files.iter().map(|f| f.size).sum();
-    let mut out = if let [only] = c.files.as_slice() {
-        format!("`{}` ({})", only.file, human_size(only.size))
-    } else {
-        format!("{} files ({})", c.files.len(), human_size(size))
-    };
-    match c.maps.first() {
-        Some((start, _)) => {
-            let _ = write!(out, "\n{} chapter(s), starts on `{start}`", c.maps.len());
+/// Total size of a campaign's files.
+fn campaign_size(c: &Campaign) -> u64 {
+    c.files.iter().map(|f| f.size).sum()
+}
+
+/// Summarize an installed campaign by its size and chapters. File names and
+/// internal map names are not shown.
+fn campaign_summary(c: &Campaign, info: Option<&CampaignInfo>) -> String {
+    let mut out = format!(
+        "{} | {} chapter(s)",
+        human_size(campaign_size(c)),
+        c.maps.len()
+    );
+    match info.and_then(|i| i.chapters.first()) {
+        Some(first) => {
+            let _ = write!(out, "\nStarts at {}", first.name);
         }
         None => out.push_str("\nNo maps found inside."),
     }
     clip(&out, 400)
 }
 
+/// A "Previous / Next" pair, for the screens that page.
+fn paging_buttons(
+    id: &str,
+    prev: &str,
+    next: &str,
+    page: usize,
+    pages: usize,
+) -> Vec<CreateButton> {
+    vec![
+        button(id, prev, "Previous", ButtonStyle::Secondary).disabled(page == 0),
+        button(id, next, "Next", ButtonStyle::Secondary).disabled(page.saturating_add(1) >= pages),
+    ]
+}
+
 /// Render the paginated list of installed campaigns.
-fn list_screen(p: &Panel, status: &str, id: &str) -> Parts {
+fn list_screen(p: &Panel, live: &Live, id: &str) -> Parts {
     let pages = page_count(p.campaigns.len());
     let page = p.page.min(pages.saturating_sub(1));
     let shown = page_bounds(page, p.campaigns.len());
@@ -244,11 +340,11 @@ fn list_screen(p: &Panel, status: &str, id: &str) -> Parts {
     if let Some(notice) = &p.notice {
         let _ = write!(desc, "{}\n\n", clip(notice, 1500));
     }
-    desc.push_str(status);
+    desc.push_str(&live.status);
     if p.campaigns.is_empty() {
-        desc.push_str("\n\nNo custom maps installed yet. Press **Add maps** to install some.");
+        desc.push_str("\n\nNo custom maps installed yet. Press **Add maps** to install some, or **Switch map** to play the official campaigns.");
     } else {
-        desc.push_str("\n\nPick a campaign below to see its chapters or delete it.");
+        desc.push_str("\n\nPick a campaign below to see its chapters or delete it, or press **Switch map** to change the map the server is playing.");
     }
     if p.restart_pending {
         desc.push_str("\n\n**Restart the server to load your changes.**");
@@ -268,13 +364,16 @@ fn list_screen(p: &Panel, status: &str, id: &str) -> Parts {
             .take(shown.end)
             .skip(shown.start)
         {
-            embed = embed.field(clip(&c.title, 100), campaign_summary(c), false);
+            embed = embed.field(
+                clip(&c.title, 100),
+                campaign_summary(c, info_for(p, i)),
+                false,
+            );
             options.push(
                 CreateSelectMenuOption::new(clip(&c.title, 100), i.to_string()).description(clip(
                     &format!(
-                        "{} file(s) | {} | {} chapter(s)",
-                        c.files.len(),
-                        human_size(c.files.iter().map(|f| f.size).sum()),
+                        "{} | {} chapter(s)",
+                        human_size(campaign_size(c)),
                         c.maps.len()
                     ),
                     100,
@@ -290,101 +389,86 @@ fn list_screen(p: &Panel, status: &str, id: &str) -> Parts {
         ));
     }
 
-    let mut buttons = Vec::new();
+    rows.push(CreateActionRow::Buttons(vec![
+        button(id, "add", "Add maps", ButtonStyle::Success),
+        button(id, "play", "Switch map", ButtonStyle::Secondary),
+        button(id, "refresh", "Refresh", ButtonStyle::Secondary),
+        button(
+            id,
+            "restart",
+            "Restart server",
+            if p.restart_pending {
+                ButtonStyle::Primary
+            } else {
+                ButtonStyle::Secondary
+            },
+        ),
+    ]));
     if pages > 1 {
-        buttons.push(button(id, "prev", "Previous", ButtonStyle::Secondary).disabled(page == 0));
-        buttons.push(
-            button(id, "next", "Next", ButtonStyle::Secondary)
-                .disabled(page.saturating_add(1) >= pages),
-        );
+        rows.push(CreateActionRow::Buttons(paging_buttons(
+            id, "prev", "next", page, pages,
+        )));
     }
-    buttons.push(button(id, "add", "Add maps", ButtonStyle::Success));
-    buttons.push(button(id, "refresh", "Refresh", ButtonStyle::Secondary));
-    buttons.push(button(
-        id,
-        "restart",
-        "Restart server",
-        if p.restart_pending {
-            ButtonStyle::Primary
-        } else {
-            ButtonStyle::Secondary
-        },
-    ));
-    rows.push(CreateActionRow::Buttons(buttons));
 
     let footer = format!(
-        "Page {}/{} | {} campaigns, {} VPKs, {}",
+        "Page {}/{} | {} campaigns, {}",
         page.saturating_add(1),
         pages,
         p.campaigns.len(),
-        p.vpks,
         human_size(p.total)
     );
     (embed, rows, Some(footer))
 }
 
-/// Render a campaign's files and chapters.
-fn detail_screen(c: &Campaign, status: &str, id: &str) -> Parts {
-    let mut desc = String::from("**Files**\n");
-    for f in c.files.iter().take(8) {
-        let _ = write!(desc, "`{}` ({})", f.file, human_size(f.size));
-        if let Some(t) = f.steam_title.as_deref().filter(|t| *t != c.title) {
-            let _ = write!(desc, " Steam: {}", clip(t, 80));
-        }
-        desc.push('\n');
-    }
-    if c.files.len() > 8 {
-        let _ = writeln!(
-            desc,
-            "...and {} more files",
-            c.files.len().saturating_sub(8)
-        );
-    }
-    desc.push_str("\n**Chapters**\n");
-    if c.maps.is_empty() {
+/// Render a campaign's chapters.
+fn detail_screen(c: &Campaign, info: Option<&CampaignInfo>, live: &Live, id: &str) -> Parts {
+    let loaded = info.is_none_or(|i| is_loaded(i, live.started));
+    let mut desc = String::from("**Chapters**\n");
+    let chapters = info.map_or(&[][..], |i| i.chapters.as_slice());
+    if chapters.is_empty() {
         desc.push_str("No maps found inside.\n");
     }
-    for (n, (map, display)) in c.maps.iter().take(20).enumerate() {
-        let _ = write!(desc, "{}. `{}`", n.saturating_add(1), clip(map, 80));
-        if !display.is_empty() && !display.eq_ignore_ascii_case(map) {
-            let _ = write!(desc, " {}", clip(display, 80));
-        }
-        if n == 0 {
-            desc.push_str(" (start)");
-        }
-        desc.push('\n');
+    for (n, chapter) in chapters.iter().take(20).enumerate() {
+        let _ = writeln!(desc, "{}. {}", n.saturating_add(1), clip(&chapter.name, 80));
     }
-    if c.maps.len() > 20 {
-        let _ = writeln!(desc, "...and {} more", c.maps.len().saturating_sub(20));
+    if chapters.len() > 20 {
+        let _ = writeln!(desc, "...and {} more", chapters.len().saturating_sub(20));
     }
-    let _ = write!(desc, "\n{status}");
+    let _ = write!(
+        desc,
+        "\n{} in {} file(s)\n",
+        human_size(campaign_size(c)),
+        c.files.len()
+    );
+    if !loaded {
+        desc.push_str(
+            "\n**Added after the server started. Restart the server to switch to it.**\n",
+        );
+    }
+    let _ = write!(desc, "\n{}", live.status);
     let embed = CreateEmbed::new()
         .title(clip(&c.title, 250))
         .description(clip(&desc, 3900))
         .color(GREEN);
     let rows = vec![CreateActionRow::Buttons(vec![
         button(id, "back", "Back", ButtonStyle::Secondary),
+        button(id, "play", "Play", ButtonStyle::Success).disabled(!loaded || chapters.is_empty()),
         button(id, "delete", "Delete", ButtonStyle::Danger),
     ])];
-    let footer = "Switch map in game: !map <name> in chat, or sm_map <name> in the console.";
-    (embed, rows, Some(footer.to_string()))
+    (embed, rows, None)
 }
 
-/// Render the confirmation for deleting campaign files.
+/// Render the confirmation for deleting a campaign's files.
 fn confirm_delete_screen(title: &str, files: &[(String, u64)], id: &str) -> Parts {
-    let mut desc = String::from("These files will be removed from the server:\n");
-    for (file, size) in files.iter().take(15) {
-        let _ = writeln!(desc, "`{file}` ({})", human_size(*size));
-    }
-    if files.len() > 15 {
-        let _ = writeln!(desc, "...and {} more", files.len().saturating_sub(15));
-    }
-    desc.push_str(
-        "\nYou can add the map again later. A running server keeps it loaded until it restarts.",
+    let size: u64 = files.iter().map(|(_, size)| *size).sum();
+    let desc = format!(
+        "This removes {} file(s) ({}) from the server.\n\nYou can add the map again later. A running server keeps it loaded until it restarts.",
+        files.len(),
+        human_size(size)
     );
     let embed = CreateEmbed::new()
         .title(clip(&format!("Delete {title}?"), 250))
-        .description(clip(&desc, 3900))
+        .description(desc)
         .color(RED);
     let rows = vec![CreateActionRow::Buttons(vec![
         button(id, "confirm", "Yes, delete", ButtonStyle::Danger),
@@ -406,6 +490,151 @@ fn confirm_restart_screen(players: u8, id: &str) -> Parts {
         button(id, "cancel", "Cancel", ButtonStyle::Secondary),
     ])];
     (embed, rows, None)
+}
+
+/// Render the campaign chooser: the official campaigns and the installed ones.
+fn play_screen(p: &Panel, page: usize, live: &Live, id: &str) -> Parts {
+    let campaigns = p.catalog.campaigns();
+    let pages = campaigns.len().div_ceil(MENU_MAX).max(1);
+    let page = page.min(pages.saturating_sub(1));
+    let start = page.saturating_mul(MENU_MAX).min(campaigns.len());
+    let end = start.saturating_add(MENU_MAX).min(campaigns.len());
+
+    let mut options = Vec::new();
+    for (i, c) in campaigns.iter().enumerate().take(end).skip(start) {
+        if c.chapters.is_empty() {
+            continue;
+        }
+        let kind = if !c.custom {
+            "Official"
+        } else if is_loaded(c, live.started) {
+            "Installed"
+        } else {
+            "Restart needed"
+        };
+        options.push(
+            CreateSelectMenuOption::new(clip(&c.title, 100), i.to_string())
+                .description(format!("{kind} | {} chapter(s)", c.chapters.len())),
+        );
+    }
+    let mut desc = format!("{}\n\n", live.status);
+    if options.is_empty() {
+        desc.push_str("No maps found.");
+    } else {
+        desc.push_str("Pick a campaign, then a chapter.");
+    }
+    let embed = CreateEmbed::new()
+        .title("Switch map")
+        .description(desc)
+        .color(GREEN);
+
+    let mut rows = Vec::new();
+    if !options.is_empty() {
+        rows.push(CreateActionRow::SelectMenu(
+            CreateSelectMenu::new(
+                format!("{id}:playpick"),
+                CreateSelectMenuKind::String { options },
+            )
+            .placeholder("Pick a campaign"),
+        ));
+    }
+    let mut buttons = vec![button(id, "back", "Back", ButtonStyle::Secondary)];
+    if pages > 1 {
+        buttons.extend(paging_buttons(id, "playprev", "playnext", page, pages));
+    }
+    rows.push(CreateActionRow::Buttons(buttons));
+    let footer = (pages > 1).then(|| {
+        format!(
+            "Page {}/{} | {} campaigns",
+            page.saturating_add(1),
+            pages,
+            campaigns.len()
+        )
+    });
+    (embed, rows, footer)
+}
+
+/// Render the chapter chooser for one campaign.
+fn play_campaign_screen(p: &Panel, campaign: usize, live: &Live, id: &str) -> Option<Parts> {
+    let c = p.catalog.campaigns().get(campaign)?;
+    let loaded = is_loaded(c, live.started);
+    let mut desc = String::new();
+    for (n, chapter) in c.chapters.iter().take(MENU_MAX).enumerate() {
+        let _ = writeln!(desc, "{}. {}", n.saturating_add(1), clip(&chapter.name, 80));
+    }
+    if c.chapters.len() > MENU_MAX {
+        let _ = writeln!(
+            desc,
+            "...and {} more",
+            c.chapters.len().saturating_sub(MENU_MAX)
+        );
+    }
+    if loaded {
+        desc.push_str("\nPick a chapter to switch the server to it.\n");
+    } else {
+        desc.push_str(
+            "\n**Added after the server started. Restart the server to switch to it.**\n",
+        );
+    }
+    let _ = write!(desc, "\n{}", live.status);
+    let embed = CreateEmbed::new()
+        .title(clip(&c.title, 250))
+        .description(clip(&desc, 3900))
+        .color(GREEN);
+
+    let mut rows = Vec::new();
+    if loaded && !c.chapters.is_empty() {
+        let options = c
+            .chapters
+            .iter()
+            .enumerate()
+            .take(MENU_MAX)
+            .map(|(i, chapter)| {
+                CreateSelectMenuOption::new(clip(&chapter.name, 100), i.to_string())
+            })
+            .collect();
+        rows.push(CreateActionRow::SelectMenu(
+            CreateSelectMenu::new(
+                format!("{id}:chapter"),
+                CreateSelectMenuKind::String { options },
+            )
+            .placeholder("Pick a chapter"),
+        ));
+    }
+    rows.push(CreateActionRow::Buttons(vec![button(
+        id,
+        "back",
+        "Back",
+        ButtonStyle::Secondary,
+    )]));
+    Some((embed, rows, None))
+}
+
+/// Render the confirmation for changing the map under connected players.
+fn confirm_switch_screen(
+    p: &Panel,
+    campaign: usize,
+    chapter: usize,
+    players: u8,
+    id: &str,
+) -> Option<Parts> {
+    let c = p.catalog.campaigns().get(campaign)?;
+    let chapter = c.chapters.get(chapter)?;
+    let embed = CreateEmbed::new()
+        .title("Switch the map?")
+        .description(clip(
+            &format!(
+                "{players} player(s) are connected. They will all be moved to **{}**.",
+                names::join_label(&c.title, &chapter.name)
+            ),
+            3900,
+        ))
+        .color(YELLOW);
+    let rows = vec![CreateActionRow::Buttons(vec![
+        button(id, "switch", "Switch anyway", ButtonStyle::Danger),
+        button(id, "cancel", "Cancel", ButtonStyle::Secondary),
+    ])];
+    Some((embed, rows, None))
 }
 
 // ---------------------------------------------------------------------------
@@ -501,22 +730,20 @@ fn parse_sources(raw: &str) -> Plan {
     plan
 }
 
-/// Describe an installed VPK and its first chapter.
+/// Describe an installed campaign by its title, size and chapter count. The
+/// file name falls back in only when the addon has no title at all.
 fn describe(m: &maps::MapFile) -> String {
-    let mut line = format!("`{}` ({})", m.file, human_size(m.size));
-    if let Some(title) = m.local_title() {
-        let _ = write!(line, " {title}");
-    }
-    let chapters: Vec<&str> = match &m.mission {
-        Some(mission) if !mission.maps.is_empty() => {
-            mission.maps.iter().map(|(name, _)| name.as_str()).collect()
-        }
-        _ => m.maps.iter().map(String::as_str).collect(),
+    let title = m
+        .local_title()
+        .map_or_else(|| m.stem().to_string(), str::to_string);
+    let chapters = match &m.mission {
+        Some(mission) if !mission.maps.is_empty() => mission.maps.len(),
+        _ => m.maps.len(),
     };
-    if let Some(first) = chapters.first() {
-        let _ = write!(line, ", {} map(s), starts on `{first}`", chapters.len());
-    }
-    line
+    format!(
+        "**{title}** ({}), {chapters} chapter(s)",
+        human_size(m.size)
+    )
 }
 
 /// Count the outcomes by kind, as one line like "2 installed, 1 skipped".
@@ -875,8 +1102,8 @@ impl Session<'_> {
     /// Draw the current screen (or the read-only closed one).
     async fn draw(&self, closed: bool) -> Result<()> {
         let key = format!("{}:{}", self.id, self.screen);
-        let status = status_line(&self.ctx.data().app_state);
-        let screen = render(&self.view, &self.panel, &status, &key, closed);
+        let live = live(&self.ctx.data().app_state);
+        let screen = render(&self.view, &self.panel, &live, &key, closed);
         self.reply.edit(self.ctx, screen.reply()).await?;
         Ok(())
     }
@@ -888,7 +1115,21 @@ impl Session<'_> {
 
     /// Rescan the maps folder.
     async fn reload(&mut self) -> Result<()> {
-        self.panel.reload(&self.fetcher, self.addons.clone()).await
+        self.panel
+            .reload(&self.fetcher, self.addons.clone())
+            .await?;
+        // Share the readable names with the rest of the bot, too.
+        let app_state = &self.ctx.data().app_state;
+        let custom = self
+            .panel
+            .campaigns
+            .iter()
+            .map(names::custom_info)
+            .collect();
+        let catalog = app_state.catalog().with_custom(custom);
+        self.panel.catalog = Arc::new(catalog.clone());
+        app_state.set_catalog(catalog);
+        Ok(())
     }
 
     /// Run the loop until the panel goes idle or runs out of time.
@@ -987,7 +1228,16 @@ impl Session<'_> {
                     self.view = View::Detail(index);
                 }
             }
-            "back" | "cancel" => self.view = View::List,
+            "back" => {
+                self.view = match std::mem::replace(&mut self.view, View::List) {
+                    View::PlayCampaign { back, .. } => *back,
+                    _ => View::List,
+                };
+            }
+            "cancel" => self.view = View::List,
+            "play" | "playpick" | "playprev" | "playnext" | "chapter" | "switch" => {
+                self.play_click(action, picked).await;
+            }
             "prev" => self.panel.page = self.panel.page.saturating_sub(1),
             "next" => {
                 let last = page_count(self.panel.campaigns.len()).saturating_sub(1);
@@ -1027,6 +1277,130 @@ impl Session<'_> {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Carry out a press on the Switch map screens.
+    async fn play_click(&mut self, action: &str, picked: Option<usize>) {
+        match action {
+            "play" => {
+                let stock = self.panel.catalog.stock_count();
+                let next = match &self.view {
+                    View::Detail(i) => View::PlayCampaign {
+                        campaign: stock.saturating_add(*i),
+                        back: Box::new(View::Detail(*i)),
+                    },
+                    _ => View::Play { page: 0 },
+                };
+                self.view = next;
+            }
+            "playpick" => {
+                if let Some(index) = picked.filter(|&i| i < self.panel.catalog.campaigns().len()) {
+                    let page = if let View::Play { page } = &self.view {
+                        *page
+                    } else {
+                        0
+                    };
+                    self.view = View::PlayCampaign {
+                        campaign: index,
+                        back: Box::new(View::Play { page }),
+                    };
+                }
+            }
+            "playprev" | "playnext" => {
+                let last = self
+                    .panel
+                    .catalog
+                    .campaigns()
+                    .len()
+                    .div_ceil(MENU_MAX)
+                    .max(1)
+                    .saturating_sub(1);
+                if let View::Play { page } = &mut self.view {
+                    *page = if action == "playprev" {
+                        page.saturating_sub(1)
+                    } else {
+                        page.saturating_add(1).min(last)
+                    };
+                }
+            }
+            "chapter" => {
+                let campaign = match &self.view {
+                    View::PlayCampaign { campaign, .. } => Some(*campaign),
+                    _ => None,
+                };
+                if let (Some(campaign), Some(chapter)) = (campaign, picked) {
+                    let valid = self
+                        .panel
+                        .catalog
+                        .campaigns()
+                        .get(campaign)
+                        .is_some_and(|c| chapter < c.chapters.len());
+                    if valid {
+                        let players = self
+                            .ctx
+                            .data()
+                            .app_state
+                            .info
+                            .borrow()
+                            .as_ref()
+                            .map_or(0, |i| i.players);
+                        if players > 0 {
+                            self.view = View::ConfirmSwitch {
+                                campaign,
+                                chapter,
+                                players,
+                            };
+                        } else {
+                            self.switch_map(campaign, chapter).await;
+                        }
+                    }
+                }
+            }
+            "switch" => {
+                let target = match &self.view {
+                    View::ConfirmSwitch {
+                        campaign, chapter, ..
+                    } => Some((*campaign, *chapter)),
+                    _ => None,
+                };
+                if let Some((campaign, chapter)) = target {
+                    self.switch_map(campaign, chapter).await;
+                } else {
+                    self.view = View::List;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Move the running server to a chapter and report how it went. Shows
+    /// readable names only.
+    async fn switch_map(&mut self, campaign: usize, chapter: usize) {
+        let catalog = Arc::clone(&self.panel.catalog);
+        let target = catalog
+            .campaigns()
+            .get(campaign)
+            .and_then(|c| c.chapters.get(chapter).map(|ch| (c, ch)));
+        self.view = View::List;
+        let Some((c, ch)) = target else {
+            self.panel.notice = Some("That map is no longer available.".to_string());
+            return;
+        };
+        let label = names::join_label(&c.title, &ch.name);
+        let app_state = &self.ctx.data().app_state;
+        let phase = app_state.phase.borrow().clone();
+        if phase != Phase::Running {
+            self.panel.notice = Some(format!(
+                "Can't switch right now: the server is {}.",
+                phase.label().to_lowercase()
+            ));
+            return;
+        }
+        self.show(&format!("Switching to **{label}**...")).await;
+        self.panel.notice = Some(match switch::change_map(app_state, &ch.map).await {
+            Ok(()) => format!("Switched to **{label}**."),
+            Err(e) => format!("Could not switch to **{label}**: {e:#}"),
+        });
     }
 
     /// Choose whether restarting needs confirmation or can proceed immediately.
@@ -1175,7 +1549,7 @@ mod tests {
                 .map(|k| CampaignFile {
                     file: format!("{k}_{file_name}"),
                     size: 900 * 1024 * 1024,
-                    steam_title: Some("Steam title ".repeat(30)),
+                    modified: None,
                 })
                 .collect(),
             maps: (0..if long { 60 } else { 5 })
@@ -1184,15 +1558,87 @@ mod tests {
         }
     }
 
+    /// Official-looking campaigns with recognisable internal map names.
+    fn stock(count: usize, long: bool) -> Vec<CampaignInfo> {
+        (0..count)
+            .map(|n| CampaignInfo {
+                title: if long {
+                    format!("Official {n} {}", "Dài ".repeat(100))
+                } else {
+                    format!("Official {n}")
+                },
+                chapters: (0..if long { 30 } else { 4 })
+                    .map(|k| names::Chapter {
+                        map: format!("c{n}m{k}_secretmap"),
+                        name: if long {
+                            "Chương ".repeat(40)
+                        } else {
+                            format!("{k}: Chapter")
+                        },
+                    })
+                    .collect(),
+                custom: false,
+                newest_file: None,
+            })
+            .collect()
+    }
+
+    /// A panel with `count` installed campaigns and 13 official ones.
     fn panel(count: usize, long: bool, notice: Option<String>) -> Panel {
+        let campaigns: Vec<Campaign> = (0..count).map(|n| campaign(n, long)).collect();
+        let catalog = Catalog::new(stock(13, long))
+            .with_custom(campaigns.iter().map(names::custom_info).collect());
         Panel {
-            campaigns: (0..count).map(|n| campaign(n, long)).collect(),
+            campaigns,
             vpks: count.checked_mul(2).unwrap(),
             total: 5 << 30,
             notice,
             restart_pending: true,
+            catalog: Arc::new(catalog),
             ..Panel::default()
         }
+    }
+
+    /// A running server whose start time is unknown.
+    fn running() -> Live {
+        Live {
+            status: "Server: **Running** on Dead Center - 1: Hotel, 0/8 players".to_string(),
+            started: None,
+        }
+    }
+
+    /// Every screen a panel can show, for a panel with installed campaigns.
+    fn every_view(p: &Panel) -> Vec<View> {
+        let files = p.campaigns[0]
+            .files
+            .iter()
+            .map(|f| (f.file.clone(), f.size))
+            .collect();
+        let stock_count = p.catalog.stock_count();
+        vec![
+            View::List,
+            View::Detail(0),
+            View::ConfirmDelete {
+                title: p.campaigns[0].title.clone(),
+                files,
+            },
+            View::ConfirmRestart { players: 4 },
+            View::Play { page: 0 },
+            View::Play { page: 1 },
+            View::PlayCampaign {
+                campaign: 0,
+                back: Box::new(View::Play { page: 0 }),
+            },
+            View::PlayCampaign {
+                campaign: stock_count,
+                back: Box::new(View::Detail(0)),
+            },
+            View::ConfirmSwitch {
+                campaign: 0,
+                chapter: 0,
+                players: 3,
+            },
+        ]
     }
 
     fn chars(v: &Value) -> usize {
@@ -1257,37 +1703,35 @@ mod tests {
     #[test]
     fn every_screen_fits_discords_limits() {
         let notice = Some("Skipped a thing: it broke. ".repeat(400));
-        for (count, long) in [(0, false), (1, false), (7, false), (40, true)] {
+        let live = running();
+        for (count, long) in [(1, false), (7, false), (40, true)] {
             let p = panel(count, long, notice.clone());
-            let status = "Server: **Running** on `c1m1_hotel`, 0/8 players";
             for page in 0..page_count(count) {
                 let p = Panel {
                     page,
                     ..panel(count, long, notice.clone())
                 };
-                let s = render(&View::List, &p, status, "123456789012345678", false);
+                let s = render(&View::List, &p, &live, "123456789012345678", false);
                 assert_within_limits(&s, &format!("list {count} p{page}"));
             }
-            if count > 0 {
-                let s = render(&View::Detail(0), &p, status, "123456789012345678", false);
-                assert_within_limits(&s, &format!("detail {count}"));
-                let files = p.campaigns[0]
-                    .files
-                    .iter()
-                    .map(|f| (f.file.clone(), f.size))
-                    .collect();
-                let view = View::ConfirmDelete {
-                    title: p.campaigns[0].title.clone(),
-                    files,
-                };
-                assert_within_limits(&render(&view, &p, status, "1", false), "confirm delete");
+            for (n, view) in every_view(&p).iter().enumerate() {
+                let s = render(view, &p, &live, "123456789012345678", false);
+                assert_within_limits(&s, &format!("view {n} with {count} campaigns"));
+                let closed = render(view, &p, &live, "1", true);
+                assert!(closed.rows.is_empty(), "a closed panel has no buttons");
+                assert_within_limits(&closed, "closed");
             }
-            let s = render(&View::ConfirmRestart { players: 4 }, &p, status, "1", false);
-            assert_within_limits(&s, "confirm restart");
-            let s = render(&View::List, &p, status, "1", true);
-            assert_within_limits(&s, "closed");
-            assert!(s.rows.is_empty(), "a closed panel has no buttons");
         }
+        // No installed campaigns at all, and not even the official ones yet.
+        let empty = Panel::default();
+        assert_within_limits(
+            &render(&View::List, &empty, &live, "1", false),
+            "empty list",
+        );
+        assert_within_limits(
+            &render(&View::Play { page: 0 }, &empty, &live, "1", false),
+            "empty play",
+        );
         assert_within_limits(&busy(&"x".repeat(9000)), "busy");
     }
 
@@ -1308,26 +1752,29 @@ mod tests {
                 })
                 .collect()
         };
-        let one = render(&View::List, &panel(3, false, None), "s", "1", false);
+        let live = running();
+        let actions = ["Add maps", "Switch map", "Refresh", "Restart server"];
+        let one = render(&View::List, &panel(3, false, None), &live, "1", false);
         assert_eq!(
             labels(&one)
                 .iter()
                 .map(|l| l.0.as_str())
                 .collect::<Vec<_>>(),
-            ["Add maps", "Refresh", "Restart server"]
+            actions
         );
-        let first = render(&View::List, &panel(13, false, None), "s", "1", false);
+        // With several pages the paging buttons get a row of their own.
+        let first = render(&View::List, &panel(13, false, None), &live, "1", false);
         assert_eq!(
-            labels(&first)[..2],
+            labels(&first)[4..],
             [("Previous".to_string(), true), ("Next".to_string(), false)]
         );
         let last_panel = Panel {
             page: 2,
             ..panel(13, false, None)
         };
-        let last = render(&View::List, &last_panel, "s", "1", false);
+        let last = render(&View::List, &last_panel, &live, "1", false);
         assert_eq!(
-            labels(&last)[..2],
+            labels(&last)[4..],
             [("Previous".to_string(), false), ("Next".to_string(), true)]
         );
         // The last page holds the remainder: 13 = 6 + 6 + 1.
@@ -1369,25 +1816,11 @@ mod tests {
     /// Every button and menu a screen draws parses back to that screen.
     #[test]
     fn drawn_controls_parse_back_to_their_screen() {
-        let status = "Server: **Running**";
+        let live = running();
         let p = panel(13, false, None);
-        let files = p.campaigns[0]
-            .files
-            .iter()
-            .map(|f| (f.file.clone(), f.size))
-            .collect();
-        let views = [
-            View::List,
-            View::Detail(0),
-            View::ConfirmDelete {
-                title: "t".into(),
-                files,
-            },
-            View::ConfirmRestart { players: 2 },
-        ];
         let mut seen = HashSet::new();
-        for view in &views {
-            let screen = render(view, &p, status, "42:9", false);
+        for view in &every_view(&p) {
+            let screen = render(view, &p, &live, "42:9", false);
             let rows = serde_json::to_value(&screen.rows).unwrap();
             for row in rows.as_array().unwrap() {
                 for c in row["components"].as_array().unwrap() {
@@ -1403,6 +1836,7 @@ mod tests {
             "prev",
             "next",
             "add",
+            "play",
             "refresh",
             "restart",
             "back",
@@ -1410,9 +1844,123 @@ mod tests {
             "confirm",
             "cancel",
             "confirm_restart",
+            "playpick",
+            "playprev",
+            "playnext",
+            "chapter",
+            "switch",
         ] {
             assert!(seen.contains(action), "no control draws `{action}`");
         }
+    }
+
+    /// No screen shows a file name, a Workshop ID or an internal map name.
+    #[test]
+    fn no_screen_shows_internal_names() {
+        let live = running();
+        let p = panel(
+            13,
+            false,
+            Some("Installed **Some Title** (1.0 MB), 3 chapter(s)".into()),
+        );
+        let mut secrets: Vec<String> = vec![".vpk".into(), "secretmap".into(), "map_0_".into()];
+        secrets.extend(
+            p.campaigns
+                .iter()
+                .flat_map(|c| c.files.iter().map(|f| f.file.clone())),
+        );
+        secrets.extend(
+            p.campaigns
+                .iter()
+                .flat_map(|c| c.maps.iter().map(|(m, _)| m.clone())),
+        );
+        for (n, view) in every_view(&p).iter().enumerate() {
+            let screen = render(view, &p, &live, "42:9", false);
+            let shown = format!(
+                "{}{}",
+                serde_json::to_string(&screen.embed).unwrap(),
+                serde_json::to_string(&screen.rows).unwrap()
+            );
+            for secret in &secrets {
+                assert!(
+                    !shown.contains(secret.as_str()),
+                    "screen {n} shows `{secret}`"
+                );
+            }
+        }
+        // What an install reports does not name the file or the map either.
+        let installed = maps::MapFile {
+            file: "3845250632.vpk".into(),
+            size: 75 << 20,
+            title: Some("Jade Helm".into()),
+            maps: vec!["jh6".into()],
+            mission: None,
+            modified: None,
+        };
+        assert_eq!(
+            describe(&installed),
+            "**Jade Helm** (75.0 MB), 1 chapter(s)"
+        );
+    }
+
+    /// A campaign added after the server started cannot be switched to yet.
+    #[test]
+    fn maps_added_after_start_wait_for_a_restart() {
+        use std::time::UNIX_EPOCH;
+        let tick = |s: u64| UNIX_EPOCH + Duration::from_secs(s);
+        let mut p = panel(1, false, None);
+        let mut custom = names::custom_info(&p.campaigns[0]);
+        custom.newest_file = Some(tick(2000));
+        p.catalog = Arc::new(p.catalog.with_custom(vec![custom.clone()]));
+        let stock_count = p.catalog.stock_count();
+
+        assert!(is_loaded(&custom, None), "unknown start: assume loaded");
+        assert!(
+            is_loaded(&custom, Some(tick(3000))),
+            "written before the start"
+        );
+        assert!(
+            !is_loaded(&custom, Some(tick(1000))),
+            "written after the start"
+        );
+        assert!(
+            is_loaded(&p.catalog.campaigns()[0], Some(tick(1))),
+            "official maps always are"
+        );
+
+        let selects = |s: &Screen| {
+            let rows = serde_json::to_value(&s.rows).unwrap();
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["components"][0]["type"] == 3)
+        };
+        let stale = Live {
+            started: Some(tick(1000)),
+            ..running()
+        };
+        let fresh = Live {
+            started: Some(tick(3000)),
+            ..running()
+        };
+        let view = View::PlayCampaign {
+            campaign: stock_count,
+            back: Box::new(View::List),
+        };
+        assert!(
+            !selects(&render(&view, &p, &stale, "1", false)),
+            "no chapter menu before a restart"
+        );
+        assert!(
+            selects(&render(&view, &p, &fresh, "1", false)),
+            "a chapter menu after it"
+        );
+        let detail = render(&View::Detail(0), &p, &stale, "1", false);
+        let json = serde_json::to_string(&detail.rows).unwrap();
+        assert!(
+            json.contains("\"disabled\":true"),
+            "the Play button is off: {json}"
+        );
     }
 
     /// One line, one source: Workshop links and bare IDs, or a direct link.

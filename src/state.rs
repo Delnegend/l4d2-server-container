@@ -1,13 +1,14 @@
 //! State shared between the supervisor, the status poller and the Discord bot.
 
 use std::net::SocketAddr;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::a2s;
 use crate::config::Settings;
+use crate::names::Catalog;
 
 /// Current lifecycle phase of the game server.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +69,9 @@ pub struct AppState {
     pub started_at: Mutex<Option<Instant>>,
     /// Channel for requests to the supervisor.
     pub control: mpsc::Sender<Control>,
+    /// Every campaign with readable names; empty until the server files are
+    /// in place. Replaced as a whole, never edited.
+    catalog: RwLock<Arc<Catalog>>,
 }
 
 impl AppState {
@@ -81,6 +85,7 @@ impl AppState {
             query_addr: Mutex::new(None),
             started_at: Mutex::new(None),
             control,
+            catalog: RwLock::new(Arc::new(Catalog::default())),
         };
         (app_state, control_rx)
     }
@@ -88,6 +93,22 @@ impl AppState {
     /// Publish a new lifecycle phase.
     pub fn set_phase(&self, phase: Phase) {
         self.phase.send_replace(phase);
+    }
+
+    /// The current map catalog.
+    pub fn catalog(&self) -> Arc<Catalog> {
+        self.catalog
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Replace the map catalog.
+    pub fn set_catalog(&self, catalog: Catalog) {
+        *self
+            .catalog
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(catalog);
     }
 
     /// Return the most recently discovered query address.
