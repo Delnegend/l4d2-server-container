@@ -1,0 +1,1017 @@
+//! The interactive `/maps` panel: a single message the admin navigates with a
+//! dropdown and buttons instead of typing subcommands.
+//!
+//! ```text
+//! list --pick--> campaign --Delete--> confirm --Yes--> list
+//!   |  \--Add maps--> modal (link or Workshop ID) --> progress --> list
+//!   \--Restart--> (confirm if players are connected) --> progress --> list
+//! ```
+//!
+//! The command waits for clicks in a loop, so a panel stays alive for as long
+//! as Discord lets the original response be edited (15 minutes); it stops
+//! earlier after 5 idle minutes and then removes its buttons. Only the person
+//! who ran `/maps` can use their panel, and the panel is private to them.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use poise::CreateReply;
+use poise::serenity_prelude as serenity;
+use serenity::{
+    ButtonStyle, CreateActionRow, CreateButton, CreateEmbed, CreateEmbedFooter, CreateSelectMenu,
+    CreateSelectMenuKind, CreateSelectMenuOption,
+};
+use tokio::sync::watch;
+use tokio::time::timeout;
+
+use crate::bot::{Context, GREEN, RED, YELLOW, clip, stop_for_restart, wait_until_back};
+use crate::download::human_size;
+use crate::fetch::Fetcher;
+use crate::info;
+use crate::maps::{self, Campaign};
+use crate::state::{AppState, Phase};
+use crate::workshop;
+
+const TAG: &str = "Discord";
+/// Campaigns shown per page (and offered in the dropdown).
+const PAGE_SIZE: usize = 6;
+/// A panel with no clicks for this long closes.
+const IDLE: Duration = Duration::from_secs(5 * 60);
+/// Discord lets the original response be edited for 15 minutes.
+const LIFETIME: Duration = Duration::from_secs(14 * 60);
+/// How long the Add modal may stay open.
+const MODAL_WAIT: Duration = Duration::from_secs(3 * 60);
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, PartialEq, Eq)]
+enum View {
+    List,
+    /// Index into `Panel::campaigns`.
+    Detail(usize),
+    /// Exactly the files shown on the confirmation screen are deleted.
+    ConfirmDelete {
+        title: String,
+        files: Vec<(String, u64)>,
+    },
+    ConfirmRestart {
+        players: u8,
+    },
+}
+
+#[derive(Default)]
+struct Panel {
+    campaigns: Vec<Campaign>,
+    vpks: usize,
+    total: u64,
+    /// Workshop titles already fetched, and the IDs already asked about.
+    titles: HashMap<String, String>,
+    asked: HashSet<String>,
+    page: usize,
+    /// A result line shown at the top of the list.
+    notice: Option<String>,
+    /// The panel changed maps since the server last started.
+    restart_pending: bool,
+}
+
+impl Panel {
+    /// Rescan `addons/`, asking Steam for the titles of numbered files not
+    /// asked about yet. Steam being slow or blocked only costs the titles.
+    async fn reload(&mut self, fetcher: &Fetcher, addons: PathBuf) -> Result<()> {
+        let files = tokio::task::spawn_blocking(move || maps::list(&addons)).await??;
+        self.vpks = files.len();
+        self.total = files.iter().map(|m| m.size).sum();
+        let ids: Vec<String> = maps::workshop_ids(&files)
+            .into_iter()
+            .filter(|id| !self.asked.contains(id))
+            .collect();
+        if !ids.is_empty() {
+            self.asked.extend(ids.iter().cloned());
+            if let Ok(Ok(items)) =
+                timeout(Duration::from_secs(10), workshop::details(fetcher, &ids)).await
+            {
+                self.titles.extend(
+                    items
+                        .into_iter()
+                        .filter(|i| i.result == 1)
+                        .map(|i| (i.id, i.title)),
+                );
+            }
+        }
+        self.campaigns = maps::group(files, &self.titles);
+        self.page = self.page.min(page_count(self.campaigns.len()) - 1);
+        Ok(())
+    }
+}
+
+fn page_count(campaigns: usize) -> usize {
+    campaigns.div_ceil(PAGE_SIZE).max(1)
+}
+
+fn page_bounds(page: usize, campaigns: usize) -> std::ops::Range<usize> {
+    let start = (page * PAGE_SIZE).min(campaigns);
+    start..(start + PAGE_SIZE).min(campaigns)
+}
+
+fn status_line(app_state: &AppState) -> String {
+    let phase = app_state.phase.borrow().clone();
+    let info = app_state.info.borrow().clone();
+    match (&phase, &info) {
+        (Phase::Running, Some(i)) => format!(
+            "Server: **Running** on `{}`, {}/{} players",
+            i.map, i.players, i.max_players
+        ),
+        _ => format!("Server: **{}**", phase.label()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rendering (pure, so it can be checked against Discord's limits in tests)
+// ---------------------------------------------------------------------------
+
+struct Screen {
+    embed: CreateEmbed,
+    rows: Vec<CreateActionRow>,
+}
+
+impl Screen {
+    /// For editing the panel message. An empty component list clears the
+    /// buttons of the previous screen. Privacy is not repeated here: it is set
+    /// once when the message is created and cannot change afterwards.
+    fn reply(self) -> CreateReply {
+        CreateReply::default()
+            .embed(self.embed)
+            .components(self.rows)
+    }
+
+    /// For the first message, which is private to the admin who ran the command.
+    fn first(self) -> CreateReply {
+        self.reply().ephemeral(true)
+    }
+}
+
+fn button(id: &str, action: &str, label: &str, style: ButtonStyle) -> CreateButton {
+    CreateButton::new(format!("{id}:{action}"))
+        .label(label)
+        .style(style)
+}
+
+fn busy(text: &str) -> Screen {
+    Screen {
+        embed: CreateEmbed::new()
+            .title("Custom maps")
+            .description(clip(text, 3900))
+            .color(YELLOW),
+        rows: Vec::new(),
+    }
+}
+
+fn render(view: &View, panel: &Panel, status: &str, id: &str, closed: bool) -> Screen {
+    let (embed, mut rows, footer) = match view {
+        View::Detail(i) if panel.campaigns.get(*i).is_some() => {
+            detail_screen(&panel.campaigns[*i], status, id)
+        }
+        View::ConfirmDelete { title, files } => confirm_delete_screen(title, files, id),
+        View::ConfirmRestart { players } => confirm_restart_screen(*players, id),
+        View::List | View::Detail(_) => list_screen(panel, status, id),
+    };
+    let footer = if closed {
+        rows.clear();
+        Some("Panel closed. Run /maps to open it again.".to_string())
+    } else {
+        footer
+    };
+    let embed = match footer {
+        Some(text) => embed.footer(CreateEmbedFooter::new(clip(&text, 2000))),
+        None => embed,
+    };
+    Screen { embed, rows }
+}
+
+type Parts = (CreateEmbed, Vec<CreateActionRow>, Option<String>);
+
+fn campaign_summary(c: &Campaign) -> String {
+    let size: u64 = c.files.iter().map(|f| f.size).sum();
+    let mut out = if let [only] = c.files.as_slice() {
+        format!("`{}` ({})", only.file, human_size(only.size))
+    } else {
+        format!("{} files ({})", c.files.len(), human_size(size))
+    };
+    match c.maps.first() {
+        Some((start, _)) => {
+            let _ = write!(out, "\n{} chapter(s), starts on `{start}`", c.maps.len());
+        }
+        None => out.push_str("\nNo maps found inside."),
+    }
+    clip(&out, 400)
+}
+
+fn list_screen(p: &Panel, status: &str, id: &str) -> Parts {
+    let pages = page_count(p.campaigns.len());
+    let page = p.page.min(pages - 1);
+    let shown = page_bounds(page, p.campaigns.len());
+
+    let mut desc = String::new();
+    if let Some(notice) = &p.notice {
+        let _ = write!(desc, "{}\n\n", clip(notice, 1500));
+    }
+    desc.push_str(status);
+    if p.campaigns.is_empty() {
+        desc.push_str("\n\nNo custom maps installed yet. Press **Add maps** to install some.");
+    } else {
+        desc.push_str("\n\nPick a campaign below to see its chapters or delete it.");
+    }
+    if p.restart_pending {
+        desc.push_str("\n\n**Restart the server to load your changes.**");
+    }
+    let mut embed = CreateEmbed::new()
+        .title("Custom maps")
+        .description(clip(&desc, 3900))
+        .color(GREEN);
+
+    let mut rows = Vec::new();
+    if !shown.is_empty() {
+        let mut options = Vec::new();
+        for i in shown.clone() {
+            let c = &p.campaigns[i];
+            embed = embed.field(clip(&c.title, 100), campaign_summary(c), false);
+            options.push(
+                CreateSelectMenuOption::new(clip(&c.title, 100), i.to_string()).description(clip(
+                    &format!(
+                        "{} file(s) | {} | {} chapter(s)",
+                        c.files.len(),
+                        human_size(c.files.iter().map(|f| f.size).sum()),
+                        c.maps.len()
+                    ),
+                    100,
+                )),
+            );
+        }
+        rows.push(CreateActionRow::SelectMenu(
+            CreateSelectMenu::new(
+                format!("{id}:pick"),
+                CreateSelectMenuKind::String { options },
+            )
+            .placeholder("Pick a campaign for details"),
+        ));
+    }
+
+    let mut buttons = Vec::new();
+    if pages > 1 {
+        buttons.push(button(id, "prev", "Previous", ButtonStyle::Secondary).disabled(page == 0));
+        buttons
+            .push(button(id, "next", "Next", ButtonStyle::Secondary).disabled(page + 1 >= pages));
+    }
+    buttons.push(button(id, "add", "Add maps", ButtonStyle::Success));
+    buttons.push(button(id, "refresh", "Refresh", ButtonStyle::Secondary));
+    buttons.push(button(
+        id,
+        "restart",
+        "Restart server",
+        if p.restart_pending {
+            ButtonStyle::Primary
+        } else {
+            ButtonStyle::Secondary
+        },
+    ));
+    rows.push(CreateActionRow::Buttons(buttons));
+
+    let footer = format!(
+        "Page {}/{} | {} campaigns, {} VPKs, {}",
+        page + 1,
+        pages,
+        p.campaigns.len(),
+        p.vpks,
+        human_size(p.total)
+    );
+    (embed, rows, Some(footer))
+}
+
+fn detail_screen(c: &Campaign, status: &str, id: &str) -> Parts {
+    let mut desc = String::from("**Files**\n");
+    for f in c.files.iter().take(8) {
+        let _ = write!(desc, "`{}` ({})", f.file, human_size(f.size));
+        if let Some(t) = f.steam_title.as_deref().filter(|t| *t != c.title) {
+            let _ = write!(desc, " Steam: {}", clip(t, 80));
+        }
+        desc.push('\n');
+    }
+    if c.files.len() > 8 {
+        let _ = writeln!(desc, "...and {} more files", c.files.len() - 8);
+    }
+    desc.push_str("\n**Chapters**\n");
+    if c.maps.is_empty() {
+        desc.push_str("No maps found inside.\n");
+    }
+    for (n, (map, display)) in c.maps.iter().take(20).enumerate() {
+        let _ = write!(desc, "{}. `{}`", n + 1, clip(map, 80));
+        if !display.is_empty() && !display.eq_ignore_ascii_case(map) {
+            let _ = write!(desc, " {}", clip(display, 80));
+        }
+        if n == 0 {
+            desc.push_str(" (start)");
+        }
+        desc.push('\n');
+    }
+    if c.maps.len() > 20 {
+        let _ = writeln!(desc, "...and {} more", c.maps.len() - 20);
+    }
+    let _ = write!(desc, "\n{status}");
+    let embed = CreateEmbed::new()
+        .title(clip(&c.title, 250))
+        .description(clip(&desc, 3900))
+        .color(GREEN);
+    let rows = vec![CreateActionRow::Buttons(vec![
+        button(id, "back", "Back", ButtonStyle::Secondary),
+        button(id, "delete", "Delete", ButtonStyle::Danger),
+    ])];
+    let footer = "Switch map in game: !map <name> in chat, or sm_map <name> in the console.";
+    (embed, rows, Some(footer.to_string()))
+}
+
+fn confirm_delete_screen(title: &str, files: &[(String, u64)], id: &str) -> Parts {
+    let mut desc = String::from("These files will be removed from the server:\n");
+    for (file, size) in files.iter().take(15) {
+        let _ = writeln!(desc, "`{file}` ({})", human_size(*size));
+    }
+    if files.len() > 15 {
+        let _ = writeln!(desc, "...and {} more", files.len() - 15);
+    }
+    desc.push_str(
+        "\nYou can add the map again later. A running server keeps it loaded until it restarts.",
+    );
+    let embed = CreateEmbed::new()
+        .title(clip(&format!("Delete {title}?"), 250))
+        .description(clip(&desc, 3900))
+        .color(RED);
+    let rows = vec![CreateActionRow::Buttons(vec![
+        button(id, "confirm", "Yes, delete", ButtonStyle::Danger),
+        button(id, "cancel", "Cancel", ButtonStyle::Secondary),
+    ])];
+    (embed, rows, None)
+}
+
+fn confirm_restart_screen(players: u8, id: &str) -> Parts {
+    let embed = CreateEmbed::new()
+        .title("Restart the server?")
+        .description(format!(
+            "{players} player(s) are connected and will be disconnected."
+        ))
+        .color(YELLOW);
+    let rows = vec![CreateActionRow::Buttons(vec![
+        button(id, "confirm_restart", "Restart anyway", ButtonStyle::Danger),
+        button(id, "cancel", "Cancel", ButtonStyle::Secondary),
+    ])];
+    (embed, rows, None)
+}
+
+// ---------------------------------------------------------------------------
+// Adding maps
+// ---------------------------------------------------------------------------
+
+enum Source {
+    /// A direct download, with a file name to fall back on.
+    Direct { url: String, hint: String },
+    /// Steam Workshop items or collections.
+    Workshop(Vec<String>),
+}
+
+fn parse_source(raw: &str) -> Result<Source, &'static str> {
+    let s = raw.trim();
+    if s.starts_with("https://") || s.starts_with("http://") {
+        let host = s
+            .split("://")
+            .nth(1)
+            .and_then(|r| r.split(['/', '?', '#', ':']).next())
+            .unwrap_or("")
+            .to_lowercase();
+        if host != "steamcommunity.com" && !host.ends_with(".steamcommunity.com") {
+            return Ok(Source::Direct {
+                url: s.to_string(),
+                hint: maps::name_from_url(s),
+            });
+        }
+    }
+    let ids = workshop::extract_ids(s);
+    if ids.is_empty() {
+        return Err(
+            "Give a Steam Workshop link or ID (items or collections), or a direct https:// link to a .vpk or .zip.",
+        );
+    }
+    Ok(Source::Workshop(ids))
+}
+
+fn describe(m: &maps::MapFile) -> String {
+    let mut line = format!("`{}` ({})", m.file, human_size(m.size));
+    if let Some(title) = m.local_title() {
+        let _ = write!(line, " {title}");
+    }
+    let chapters: Vec<&str> = match &m.mission {
+        Some(mission) if !mission.maps.is_empty() => {
+            mission.maps.iter().map(|(name, _)| name.as_str()).collect()
+        }
+        _ => m.maps.iter().map(String::as_str).collect(),
+    };
+    if let Some(first) = chapters.first() {
+        let _ = write!(line, ", {} map(s), starts on `{first}`", chapters.len());
+    }
+    line
+}
+
+fn render_outcomes(outcomes: &[maps::Outcome]) -> String {
+    let mut text = String::new();
+    for o in outcomes {
+        let line = match &o.result {
+            Ok(maps::Done::Installed(m)) => format!("Installed {}", describe(m)),
+            Ok(maps::Done::Updated(m)) => format!("Updated {}", describe(m)),
+            Ok(maps::Done::Current) => format!("Already up to date: {}", o.label),
+            Err(why) => format!("Skipped {}: {why}", o.label),
+        };
+        let _ = writeln!(text, "{line}");
+    }
+    text
+}
+
+fn changed_any(outcomes: &[maps::Outcome]) -> bool {
+    outcomes.iter().any(|o| {
+        matches!(
+            o.result,
+            Ok(maps::Done::Installed(_) | maps::Done::Updated(_))
+        )
+    })
+}
+
+/// Do the download(s) for `source`, reporting progress text on `tx`.
+async fn run_add(
+    source: Source,
+    fetcher: &Fetcher,
+    addons: &std::path::Path,
+    max: u64,
+    tx: &watch::Sender<String>,
+) -> Result<Vec<maps::Outcome>, String> {
+    match source {
+        Source::Direct { url, hint } => {
+            let name = maps::sanitize(&hint);
+            let installed = maps::add(addons, fetcher, &url, &hint, max, |done, total| {
+                tx.send_replace(match total {
+                    Some(t) if t > 0 => format!(
+                        "Downloading `{name}`: {} of {} ({}%)",
+                        human_size(done),
+                        human_size(t),
+                        done * 100 / t
+                    ),
+                    _ => format!("Downloading `{name}`: {}", human_size(done)),
+                });
+            })
+            .await;
+            Ok(match installed {
+                Ok(files) => files
+                    .into_iter()
+                    .map(|m| maps::Outcome {
+                        label: m.file.clone(),
+                        result: Ok(maps::Done::Installed(m)),
+                    })
+                    .collect(),
+                Err(e) => vec![maps::Outcome {
+                    label: name,
+                    result: Err(format!("{e:#}")),
+                }],
+            })
+        }
+        Source::Workshop(ids) => {
+            tx.send_replace(format!("Looking up {} Workshop item(s)...", ids.len()));
+            let ids = workshop::expand(fetcher, &ids).await;
+            let items = workshop::details(fetcher, &ids)
+                .await
+                .map_err(|e| format!("Steam Workshop lookup failed: {e:#}"))?;
+            if items.is_empty() {
+                return Err("Steam returned no items for that link or ID.".to_string());
+            }
+            let items = workshop::with_required(fetcher, items, |note| {
+                tx.send_replace(note);
+            })
+            .await
+            .map_err(|e| format!("Checking required Workshop items failed: {e:#}"))?;
+            Ok(maps::add_workshop(addons, fetcher, items, max, |note| {
+                tx.send_replace(note);
+            })
+            .await)
+        }
+    }
+}
+
+/// Run an install while keeping the panel's progress text fresh. Returns the
+/// notice to show afterwards and whether any file changed.
+async fn install(
+    ctx: Context<'_>,
+    reply: &poise::ReplyHandle<'_>,
+    fetcher: &Fetcher,
+    source: Source,
+) -> (String, bool) {
+    let data = ctx.data();
+    let Ok(_guard) = data.maps_lock.try_lock() else {
+        return (
+            "Another map download or delete is running. Try again when it finishes.".into(),
+            false,
+        );
+    };
+    let (tx, rx) = watch::channel(String::from("Working..."));
+    let addons = data.app_state.settings.addons_dir();
+    let max = data.app_state.settings.maps_max_bytes;
+    let job = run_add(source, fetcher, &addons, max, &tx);
+    tokio::pin!(job);
+    let mut tick = tokio::time::interval(Duration::from_secs(4));
+    let result = loop {
+        tokio::select! {
+            r = &mut job => break r,
+            _ = tick.tick() => {
+                // Progress is best-effort; a failed edit must not stop the download.
+                let text = rx.borrow().clone();
+                let _ = reply.edit(ctx, busy(&text).reply()).await;
+            }
+        }
+    };
+    match result {
+        Ok(outcomes) => {
+            for o in &outcomes {
+                match &o.result {
+                    Ok(maps::Done::Installed(m) | maps::Done::Updated(m)) => {
+                        info!(TAG, "Installed {} ({})", m.file, o.label);
+                    }
+                    Ok(maps::Done::Current) => {}
+                    Err(why) => info!(TAG, "Skipped {}: {why}", o.label),
+                }
+            }
+            (render_outcomes(&outcomes), changed_any(&outcomes))
+        }
+        Err(why) => (why, false),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The command
+// ---------------------------------------------------------------------------
+
+/// Which button or menu a click came from, without the panel's id prefix.
+fn action_of<'a>(prefix: &str, custom_id: &'a str) -> Option<&'a str> {
+    custom_id.strip_prefix(prefix)
+}
+
+async fn ack(ctx: Context<'_>, i: &serenity::ComponentInteraction) {
+    let _ = i
+        .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
+        .await;
+}
+
+pub async fn open(ctx: Context<'_>, file: Option<serenity::Attachment>) -> Result<()> {
+    // The first reply may take a while (VPK scan, Steam titles).
+    ctx.defer_ephemeral().await?;
+    let data = ctx.data();
+    let shared = &data.app_state;
+    let addons = shared.settings.addons_dir();
+    let id = ctx.id().to_string();
+    let prefix = format!("{id}:");
+    let fetcher = Fetcher::new();
+    let mut panel = Panel::default();
+    let reply = ctx.send(busy("Loading custom maps...").first()).await?;
+
+    if let Some(file) = file {
+        let source = Source::Direct {
+            url: file.url.clone(),
+            hint: file.filename.clone(),
+        };
+        let (notice, changed) = install(ctx, &reply, &fetcher, source).await;
+        panel.notice = Some(notice);
+        panel.restart_pending |= changed;
+    }
+    reply
+        .edit(ctx, busy("Loading custom maps...").reply())
+        .await?;
+    panel.reload(&fetcher, addons.clone()).await?;
+
+    let started = Instant::now();
+    let mut view = View::List;
+    loop {
+        let screen = render(&view, &panel, &status_line(shared), &id, false);
+        reply.edit(ctx, screen.reply()).await?;
+
+        let wait = IDLE.min(LIFETIME.saturating_sub(started.elapsed()));
+        if wait.is_zero() {
+            break;
+        }
+        let filter_prefix = prefix.clone();
+        // Only the admin who ran the command (who passed the allow-list
+        // check) can drive this panel.
+        let Some(i) = serenity::ComponentInteractionCollector::new(ctx)
+            .author_id(ctx.author().id)
+            .filter(move |i| i.data.custom_id.starts_with(&filter_prefix))
+            .timeout(wait)
+            .await
+        else {
+            break;
+        };
+        let Some(action) = action_of(&prefix, &i.data.custom_id) else {
+            continue;
+        };
+
+        // A modal is itself the response to the click, so it cannot be acked.
+        if action == "add" {
+            let modal = serenity::CreateQuickModal::new("Add maps")
+                .timeout(MODAL_WAIT)
+                .field(
+                    serenity::CreateInputText::new(
+                        serenity::InputTextStyle::Paragraph,
+                        "Workshop link or ID, or a direct link",
+                        "",
+                    )
+                    .placeholder("https://steamcommunity.com/sharedfiles/filedetails/?id=...")
+                    .max_length(1000)
+                    .required(true),
+                );
+            let Some(answer) = i.quick_modal(ctx.serenity_context(), modal).await? else {
+                continue;
+            };
+            let _ = answer
+                .interaction
+                .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
+                .await;
+            let raw = answer.inputs.first().map_or("", String::as_str);
+            match parse_source(raw) {
+                Err(why) => panel.notice = Some(why.to_string()),
+                Ok(source) => {
+                    let (notice, changed) = install(ctx, &reply, &fetcher, source).await;
+                    panel.notice = Some(notice);
+                    panel.restart_pending |= changed;
+                    reply.edit(ctx, busy("Refreshing...").reply()).await?;
+                    panel.reload(&fetcher, addons.clone()).await?;
+                }
+            }
+            view = View::List;
+            continue;
+        }
+
+        ack(ctx, &i).await;
+        panel.notice = None;
+        match action {
+            "pick" => {
+                if let serenity::ComponentInteractionDataKind::StringSelect { values } =
+                    &i.data.kind
+                    && let Some(index) = values.first().and_then(|v| v.parse::<usize>().ok())
+                    && index < panel.campaigns.len()
+                {
+                    view = View::Detail(index);
+                }
+            }
+            "back" | "cancel" => view = View::List,
+            "prev" => panel.page = panel.page.saturating_sub(1),
+            "next" => panel.page = (panel.page + 1).min(page_count(panel.campaigns.len()) - 1),
+            "refresh" => {
+                reply.edit(ctx, busy("Refreshing...").reply()).await?;
+                panel.reload(&fetcher, addons.clone()).await?;
+                view = View::List;
+            }
+            "delete" => {
+                if let View::Detail(index) = view
+                    && let Some(c) = panel.campaigns.get(index)
+                {
+                    view = View::ConfirmDelete {
+                        title: c.title.clone(),
+                        files: c.files.iter().map(|f| (f.file.clone(), f.size)).collect(),
+                    };
+                }
+            }
+            "confirm" => {
+                if let View::ConfirmDelete { title, files } = &view {
+                    let (notice, changed) = delete_files(ctx, &addons, title, files).await;
+                    panel.notice = Some(notice);
+                    panel.restart_pending |= changed;
+                    panel.reload(&fetcher, addons.clone()).await?;
+                }
+                view = View::List;
+            }
+            "restart" => {
+                let phase = shared.phase.borrow().clone();
+                let players = shared.info.borrow().as_ref().map_or(0, |i| i.players);
+                if !phase.accepts_restart() {
+                    panel.notice = Some(format!(
+                        "Can't restart right now: the server is {}.",
+                        phase.label().to_lowercase()
+                    ));
+                    view = View::List;
+                } else if players > 0 {
+                    view = View::ConfirmRestart { players };
+                } else {
+                    panel.notice = Some(restart(ctx, &reply).await);
+                    panel.restart_pending = false;
+                    view = View::List;
+                }
+            }
+            "confirm_restart" => {
+                panel.notice = Some(restart(ctx, &reply).await);
+                panel.restart_pending = false;
+                view = View::List;
+            }
+            _ => {}
+        }
+    }
+
+    // Idle or out of time: leave a read-only snapshot instead of dead buttons.
+    let screen = render(&view, &panel, &status_line(shared), &id, true);
+    let _ = reply.edit(ctx, screen.reply()).await;
+    Ok(())
+}
+
+/// Delete the files of one campaign; returns the notice and whether any went.
+async fn delete_files(
+    ctx: Context<'_>,
+    addons: &std::path::Path,
+    title: &str,
+    files: &[(String, u64)],
+) -> (String, bool) {
+    let data = ctx.data();
+    let Ok(_guard) = data.maps_lock.try_lock() else {
+        return (
+            "Another map download or delete is running. Try again when it finishes.".into(),
+            false,
+        );
+    };
+    let addons = addons.to_path_buf();
+    let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
+    let results = tokio::task::spawn_blocking(move || {
+        names
+            .into_iter()
+            .map(|n| {
+                let r = maps::delete(&addons, &n).map_err(|e| format!("{e:#}"));
+                (n, r)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+    let mut deleted = 0;
+    let mut text = String::new();
+    for (name, result) in &results {
+        match result {
+            Ok(()) => {
+                deleted += 1;
+                info!(TAG, "Deleted {name}");
+            }
+            Err(why) => {
+                let _ = writeln!(text, "Could not delete `{name}`: {why}");
+            }
+        }
+    }
+    if deleted > 0 {
+        text = format!("Deleted {deleted} file(s) of **{title}**.\n{text}");
+    }
+    (text, deleted > 0)
+}
+
+/// Restart the game server, showing progress in the panel.
+async fn restart(ctx: Context<'_>, reply: &poise::ReplyHandle<'_>) -> String {
+    let shared = &ctx.data().app_state;
+    let _ = reply
+        .edit(ctx, busy("Stopping the server...").reply())
+        .await;
+    match stop_for_restart(shared).await {
+        Ok(true) => {
+            let _ = reply
+                .edit(ctx, busy("Server stopped; starting it again...").reply())
+                .await;
+            wait_until_back(shared).await
+        }
+        Ok(false) => "The server did not stop within 60s. Check the container log.".into(),
+        Err(e) => format!("Could not restart: {e:#}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::maps::CampaignFile;
+    use serde_json::Value;
+
+    fn campaign(n: usize, long: bool) -> Campaign {
+        let title = if long {
+            format!("Đêm Trắng {n} {}", "Dài ".repeat(120))
+        } else {
+            format!("Campaign {n}")
+        };
+        let file_name = if long {
+            format!("{}.vpk", "x".repeat(90))
+        } else {
+            format!("{}.vpk", 3_000_000_000u64 + n as u64)
+        };
+        Campaign {
+            title,
+            files: (0..if long { 30 } else { 2 })
+                .map(|k| CampaignFile {
+                    file: format!("{k}_{file_name}"),
+                    size: 900 * 1024 * 1024,
+                    steam_title: Some("Steam title ".repeat(30)),
+                })
+                .collect(),
+            maps: (0..if long { 60 } else { 5 })
+                .map(|k| (format!("map_{k}_{}", "m".repeat(60)), "Chương ".repeat(40)))
+                .collect(),
+        }
+    }
+
+    fn panel(count: usize, long: bool, notice: Option<String>) -> Panel {
+        Panel {
+            campaigns: (0..count).map(|n| campaign(n, long)).collect(),
+            vpks: count * 2,
+            total: 5 << 30,
+            notice,
+            restart_pending: true,
+            ..Panel::default()
+        }
+    }
+
+    fn chars(v: &Value) -> usize {
+        v.as_str().map_or(0, |s| s.chars().count())
+    }
+
+    /// Discord's published limits for embeds and components.
+    fn assert_within_limits(screen: &Screen, what: &str) {
+        let e = serde_json::to_value(&screen.embed).unwrap();
+        let mut total = chars(&e["title"]) + chars(&e["description"]);
+        assert!(chars(&e["title"]) <= 256, "{what}: title");
+        assert!(chars(&e["description"]) <= 4096, "{what}: description");
+        let fields = e["fields"].as_array().cloned().unwrap_or_default();
+        assert!(fields.len() <= 25, "{what}: fields");
+        for f in &fields {
+            assert!(chars(&f["name"]) <= 256, "{what}: field name");
+            assert!(chars(&f["value"]) <= 1024, "{what}: field value");
+            total += chars(&f["name"]) + chars(&f["value"]);
+        }
+        let footer = chars(&e["footer"]["text"]);
+        assert!(footer <= 2048, "{what}: footer");
+        total += footer;
+        assert!(total <= 6000, "{what}: embed is {total} chars");
+
+        let rows = serde_json::to_value(&screen.rows).unwrap();
+        let rows = rows.as_array().unwrap();
+        assert!(rows.len() <= 5, "{what}: rows");
+        for row in rows {
+            let comps = row["components"].as_array().unwrap();
+            match comps[0]["type"].as_u64().unwrap() {
+                2 => {
+                    assert!(comps.len() <= 5, "{what}: buttons per row");
+                    for b in comps {
+                        assert!(chars(&b["custom_id"]) <= 100, "{what}: button id");
+                        assert!(chars(&b["label"]) <= 80, "{what}: button label");
+                    }
+                }
+                3 => {
+                    assert_eq!(comps.len(), 1, "{what}: a menu fills its row");
+                    let menu = &comps[0];
+                    assert!(chars(&menu["custom_id"]) <= 100);
+                    assert!(chars(&menu["placeholder"]) <= 150);
+                    let options = menu["options"].as_array().unwrap();
+                    assert!((1..=25).contains(&options.len()), "{what}: options");
+                    for o in options {
+                        assert!(chars(&o["label"]) <= 100, "{what}: option label");
+                        assert!(chars(&o["value"]) <= 100, "{what}: option value");
+                        assert!(chars(&o["description"]) <= 100, "{what}: option desc");
+                    }
+                }
+                other => panic!("{what}: unexpected component type {other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn every_screen_fits_discords_limits() {
+        let notice = Some("Skipped a thing: it broke. ".repeat(400));
+        for (count, long) in [(0, false), (1, false), (7, false), (40, true)] {
+            let p = panel(count, long, notice.clone());
+            let status = "Server: **Running** on `c1m1_hotel`, 0/8 players";
+            for page in 0..page_count(count) {
+                let p = Panel {
+                    page,
+                    ..panel(count, long, notice.clone())
+                };
+                let s = render(&View::List, &p, status, "123456789012345678", false);
+                assert_within_limits(&s, &format!("list {count} p{page}"));
+            }
+            if count > 0 {
+                let s = render(&View::Detail(0), &p, status, "123456789012345678", false);
+                assert_within_limits(&s, &format!("detail {count}"));
+                let files = p.campaigns[0]
+                    .files
+                    .iter()
+                    .map(|f| (f.file.clone(), f.size))
+                    .collect();
+                let view = View::ConfirmDelete {
+                    title: p.campaigns[0].title.clone(),
+                    files,
+                };
+                assert_within_limits(&render(&view, &p, status, "1", false), "confirm delete");
+            }
+            let s = render(&View::ConfirmRestart { players: 4 }, &p, status, "1", false);
+            assert_within_limits(&s, "confirm restart");
+            let s = render(&View::List, &p, status, "1", true);
+            assert_within_limits(&s, "closed");
+            assert!(s.rows.is_empty(), "a closed panel has no buttons");
+        }
+        assert_within_limits(&busy(&"x".repeat(9000)), "busy");
+    }
+
+    #[test]
+    fn list_buttons_follow_the_page() {
+        let labels = |s: &Screen| -> Vec<(String, bool)> {
+            let rows = serde_json::to_value(&s.rows).unwrap();
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|r| r["components"].as_array().unwrap().clone())
+                .filter(|c| c["type"] == 2)
+                .map(|c| {
+                    (
+                        c["label"].as_str().unwrap().to_string(),
+                        c["disabled"].as_bool().unwrap_or(false),
+                    )
+                })
+                .collect()
+        };
+        let one = render(&View::List, &panel(3, false, None), "s", "1", false);
+        assert_eq!(
+            labels(&one)
+                .iter()
+                .map(|l| l.0.as_str())
+                .collect::<Vec<_>>(),
+            ["Add maps", "Refresh", "Restart server"]
+        );
+        let first = render(&View::List, &panel(13, false, None), "s", "1", false);
+        assert_eq!(
+            labels(&first)[..2],
+            [("Previous".to_string(), true), ("Next".to_string(), false)]
+        );
+        let last_panel = Panel {
+            page: 2,
+            ..panel(13, false, None)
+        };
+        let last = render(&View::List, &last_panel, "s", "1", false);
+        assert_eq!(
+            labels(&last)[..2],
+            [("Previous".to_string(), false), ("Next".to_string(), true)]
+        );
+        // The last page holds the remainder: 13 = 6 + 6 + 1.
+        let rows = serde_json::to_value(&last.rows).unwrap();
+        assert_eq!(
+            rows[0]["components"][0]["options"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn pages() {
+        assert_eq!(page_count(0), 1);
+        assert_eq!(page_count(6), 1);
+        assert_eq!(page_count(7), 2);
+        assert_eq!(page_bounds(0, 0), 0..0);
+        assert_eq!(page_bounds(1, 7), 6..7);
+        assert_eq!(page_bounds(9, 7), 7..7);
+    }
+
+    #[test]
+    fn clicks_map_to_actions_of_this_panel_only() {
+        assert_eq!(action_of("42:", "42:pick"), Some("pick"));
+        assert_eq!(action_of("42:", "43:pick"), None);
+        assert_eq!(action_of("42:", "142:pick"), None);
+    }
+
+    #[test]
+    fn sources() {
+        match parse_source("https://steamcommunity.com/sharedfiles/filedetails/?id=3079158071") {
+            Ok(Source::Workshop(ids)) => assert_eq!(ids, vec!["3079158071"]),
+            _ => panic!("workshop link not recognised"),
+        }
+        match parse_source(" 12345678 23456789 ") {
+            Ok(Source::Workshop(ids)) => assert_eq!(ids.len(), 2),
+            _ => panic!("bare IDs not recognised"),
+        }
+        match parse_source("https://cdn.example.org/maps/dbd2.zip?x=1") {
+            Ok(Source::Direct { url, hint }) => {
+                assert_eq!(url, "https://cdn.example.org/maps/dbd2.zip?x=1");
+                assert_eq!(hint, "dbd2.zip");
+            }
+            _ => panic!("direct link not recognised"),
+        }
+        // A look-alike host is a direct link, not Workshop.
+        assert!(matches!(
+            parse_source("https://steamcommunity.com.evil.example/x?id=12345678"),
+            Ok(Source::Direct { .. })
+        ));
+        assert!(parse_source("hello").is_err());
+    }
+}

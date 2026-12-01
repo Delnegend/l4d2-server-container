@@ -14,6 +14,7 @@ mod download;
 mod fetch;
 mod log;
 mod maps;
+mod maps_panel;
 mod state;
 mod supervisor;
 mod vpk;
