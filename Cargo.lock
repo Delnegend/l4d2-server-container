@@ -891,7 +891,7 @@ dependencies = [
 
 [[package]]
 name = "l4d2d"
-version = "1.6.4"
+version = "1.7.0"
 dependencies = [
  "anyhow",
  "dpi-proxy",
