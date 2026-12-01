@@ -16,7 +16,7 @@ use futures_util::StreamExt as _;
 use poise::serenity_prelude as serenity;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use super::loaded::{Live, Loaded, live, load};
 use super::screen::{Screen, busy, done_screen};
@@ -50,8 +50,8 @@ pub(super) enum View {
         campaign: usize,
         /// Index into that campaign's chapters.
         chapter: usize,
-        /// Number of connected players.
-        players: u8,
+        /// Number of connected players; `None` when it is not known.
+        players: Option<u8>,
         /// The screen Cancel returns to.
         back: Box<Self>,
     },
@@ -111,6 +111,19 @@ pub(super) struct Session<'a> {
     title: &'static str,
     /// The command, so a closed message can say how to open it again.
     command: &'static str,
+}
+
+/// The outcome of a draw. Once the session is over its work is done (files
+/// deleted, map switched), so a final screen that cannot be shown is only
+/// logged: reporting it as a failure would be wrong.
+fn finished_draw(finished: bool, drawn: Result<()>) -> Result<()> {
+    match drawn {
+        Err(e) if finished => {
+            warn!("Could not show the final message: {e:#}");
+            Ok(())
+        }
+        other => other,
+    }
 }
 
 /// Split a button or menu id into the screen it was drawn on and its action.
@@ -213,6 +226,9 @@ pub(super) async fn run_session(
     command: &'static str,
     view: View,
 ) -> Result<()> {
+    // The 15 minutes Discord allows for editing the reply count from the
+    // command, not from when the maps finished loading.
+    let started = Instant::now();
     // The first reply may take a while (VPK scan, Steam titles).
     ctx.defer_ephemeral().await?;
     let id = ctx.id().to_string();
@@ -234,7 +250,7 @@ pub(super) async fn run_session(
     // Listen before the first screen exists, so no press can fall in a gap.
     let (clicks_tx, clicks_rx) = mpsc::unbounded_channel();
     let listener = listen(ctx.serenity_context(), ctx.author().id, &id, clicks_tx);
-    let result = session.run(clicks_rx).await;
+    let result = session.run(clicks_rx, started).await;
     listener.abort();
     result
 }
@@ -269,12 +285,17 @@ impl Session<'_> {
     }
 
     /// Run the loop until the session finishes, goes idle, or runs out of time.
-    async fn run(&mut self, mut clicks: mpsc::UnboundedReceiver<Click>) -> Result<()> {
-        let started = Instant::now();
+    /// `started` is when the command was received.
+    async fn run(
+        &mut self,
+        mut clicks: mpsc::UnboundedReceiver<Click>,
+        started: Instant,
+    ) -> Result<()> {
         let mut redraw = true;
         loop {
             if redraw {
-                self.draw(false).await?;
+                let drawn = self.draw(false).await;
+                finished_draw(self.done.is_some(), drawn)?;
             }
             redraw = true;
             if self.done.is_some() {
@@ -366,7 +387,7 @@ mod tests {
             View::ConfirmSwitch {
                 campaign: 0,
                 chapter: 0,
-                players: 3,
+                players: Some(3),
                 back: chooser(),
             },
             View::Pick { page: 0 },
@@ -398,6 +419,16 @@ mod tests {
         for view in [View::Play { page: 0 }, View::Pick { page: 0 }] {
             assert_within_limits(&render(&view, &empty, &live, "1", false, "/x"), "empty");
         }
+    }
+
+    /// A final screen that cannot be drawn is not a failure of the work it reports.
+    #[test]
+    fn a_failed_final_draw_is_not_an_error() {
+        let failed = || Err(anyhow::anyhow!("token expired"));
+        assert!(finished_draw(true, failed()).is_ok());
+        assert!(finished_draw(false, failed()).is_err());
+        assert!(finished_draw(true, Ok(())).is_ok());
+        assert!(finished_draw(false, Ok(())).is_ok());
     }
 
     /// Ids carry the screen they were drawn on; other messages' ids are not ours.

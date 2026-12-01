@@ -28,6 +28,13 @@ impl Screen {
             .components(self.rows)
     }
 
+    /// For editing a message through its interaction (a reply to a button
+    /// press or a form submission, not a message the bot sent itself).
+    pub(super) fn into_edit(self) -> serenity::EditInteractionResponse {
+        self.reply()
+            .to_slash_initial_response_edit(serenity::EditInteractionResponse::new())
+    }
+
     /// For the first message, which is private to the admin who ran the command.
     pub(super) fn first(self) -> CreateReply {
         self.reply().ephemeral(true)
@@ -104,4 +111,18 @@ pub(super) fn paging_buttons(
         button(id, prev, "Previous", ButtonStyle::Secondary).disabled(page == 0),
         button(id, next, "Next", ButtonStyle::Secondary).disabled(page.saturating_add(1) >= pages),
     ]
+}
+
+/// Tests for the message builders.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An edit carries the embed, and clears the previous screen's buttons.
+    #[test]
+    fn an_edit_replaces_the_embed_and_clears_the_buttons() {
+        let edit = serde_json::to_value(busy("Title", "Working...").into_edit()).unwrap();
+        assert_eq!(edit["embeds"][0]["title"], "Title");
+        assert_eq!(edit["components"], serde_json::json!([]));
+    }
 }

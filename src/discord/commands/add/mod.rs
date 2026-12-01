@@ -18,8 +18,8 @@ use poise::serenity_prelude as serenity;
 use tracing::warn;
 
 use super::loaded::load;
-use super::restart::{stop_for_restart, wait_until_back};
-use super::screen::{busy, done_screen};
+use super::restart::{ALREADY_RESTARTING, stop_for_restart, wait_until_back};
+use super::screen::{Screen, busy, done_screen};
 use crate::discord::Context;
 use crate::net::fetch::Fetcher;
 use crate::state::Phase;
@@ -45,19 +45,45 @@ enum AutoRestart {
 }
 
 /// Decide whether newly installed maps may restart the server right away.
-/// Restarting disconnects everyone, so it only happens on an empty server.
-fn auto_restart(phase: &Phase, players: u8) -> AutoRestart {
+/// Restarting disconnects everyone, so it only happens on a server known to
+/// be empty: `None` players (the count is unknown) is not empty.
+fn auto_restart(phase: &Phase, players: Option<u8>) -> AutoRestart {
     if !phase.accepts_restart() {
-        AutoRestart::Skip(format!(
-            "The server is {}, so it was not restarted. Press **Restart server** once it is up to load the new maps.",
+        return AutoRestart::Skip(format!(
+            "The server is {}, so it was not restarted. Run `/restart` once it is up to load the new maps.",
             phase.label().to_lowercase()
-        ))
-    } else if players > 0 {
-        AutoRestart::Skip(format!(
-            "{players} player(s) are connected, so the server was not restarted. Press **Restart server** when they are done to load the new maps."
-        ))
-    } else {
-        AutoRestart::Now
+        ));
+    }
+    match players {
+        Some(0) => AutoRestart::Now,
+        Some(players) => AutoRestart::Skip(format!(
+            "{players} player(s) are connected, so the server was not restarted. Run `/restart` when they are done to load the new maps."
+        )),
+        None => AutoRestart::Skip(
+            "The number of players is unknown (the server is not answering queries), so it was not restarted. Run `/restart` to load the new maps."
+                .into(),
+        ),
+    }
+}
+
+/// The admin's message once the form is submitted. Everything after the form
+/// is edited into the reply to the submission, whose token is valid for 15
+/// minutes from the submission (the slash command's own token would run out
+/// 15 minutes after the command, which the form may already have used up).
+struct Progress<'a> {
+    /// The command's context, for the connection.
+    ctx: Context<'a>,
+    /// The form submission the reply belongs to.
+    submitted: serenity::ModalInteraction,
+}
+
+impl Progress<'_> {
+    /// Replace the message with `screen`.
+    async fn edit(&self, screen: Screen) -> Result<()> {
+        self.submitted
+            .edit_response(self.ctx, screen.into_edit())
+            .await?;
+        Ok(())
     }
 }
 
@@ -104,25 +130,32 @@ pub async fn add_map(ctx: Context<'_>) -> Result<()> {
         // Closed without submitting.
         return Ok(());
     };
-    // Acknowledge the submission so the form closes.
-    let _ = submitted
-        .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
-        .await;
-    install_text(ctx, &modal_text(&submitted)).await
+    // Answer the submission with a private "thinking" message, which closes the
+    // form and which the progress and the result are then edited into.
+    submitted
+        .create_response(
+            ctx,
+            serenity::CreateInteractionResponse::Defer(
+                serenity::CreateInteractionResponseMessage::new().ephemeral(true),
+            ),
+        )
+        .await?;
+    let raw = modal_text(&submitted);
+    install_text(&Progress { ctx, submitted }, &raw).await
 }
 
 /// Install what was typed into the form and report how it went.
-async fn install_text(ctx: Context<'_>, raw: &str) -> Result<()> {
+async fn install_text(progress: &Progress<'_>, raw: &str) -> Result<()> {
+    let ctx = progress.ctx;
     let plan = parse::parse_sources(raw);
     if plan.is_empty() {
         let text = "Paste at least one Steam Workshop link or ID, or a direct link to a .vpk or .zip, one per line.";
-        ctx.send(done_screen(ADD_TITLE, text, false).first())
-            .await?;
+        progress.edit(done_screen(ADD_TITLE, text, false)).await?;
         return Ok(());
     }
-    let reply = ctx.send(busy(ADD_TITLE, "Working...").first()).await?;
+    progress.edit(busy(ADD_TITLE, "Working...")).await?;
     let fetcher = Fetcher::new()?;
-    let (notice, changed) = run::install(ctx, &reply, &fetcher, plan).await;
+    let (notice, changed) = run::install(progress, &fetcher, plan).await;
     // Keep the status line's names in step with what is installed.
     if let Err(e) = load(ctx, &fetcher).await {
         warn!("Could not refresh the map names: {e:#}");
@@ -130,41 +163,47 @@ async fn install_text(ctx: Context<'_>, raw: &str) -> Result<()> {
     let text = if changed {
         // The restart's outcome goes first, so a long list of results cannot
         // push it off the end.
-        format!("{}\n\n{notice}", restart_after_install(ctx, &reply).await)
+        format!("{}\n\n{notice}", restart_after_install(progress).await)
     } else {
         notice
     };
-    reply
-        .edit(ctx, done_screen(ADD_TITLE, &text, changed).reply())
+    progress
+        .edit(done_screen(ADD_TITLE, &text, changed))
         .await?;
     Ok(())
 }
 
 /// Restart the server so the new maps load, unless that would disconnect
-/// players or the server is busy. Returns what to tell the admin.
-async fn restart_after_install(ctx: Context<'_>, reply: &poise::ReplyHandle<'_>) -> String {
-    let app_state = &ctx.data().app_state;
+/// players (or might, the count being unknown) or the server is busy. Returns
+/// what to tell the admin.
+async fn restart_after_install(progress: &Progress<'_>) -> String {
+    let app_state = &progress.ctx.data().app_state;
     let phase = app_state.phase.borrow().clone();
-    let players = app_state.info.borrow().as_ref().map_or(0, |i| i.players);
+    let players = app_state.players_online();
     match auto_restart(&phase, players) {
-        AutoRestart::Now => restart(ctx, reply).await,
+        AutoRestart::Now => {
+            // Taken together with the decision, before anything is awaited.
+            let Some(_restart) = app_state.try_begin_restart() else {
+                return format!(
+                    "{ALREADY_RESTARTING} If the new maps are missing afterwards, run `/restart`."
+                );
+            };
+            restart(progress).await
+        }
         AutoRestart::Skip(why) => why,
     }
 }
 
 /// Restart the game server, showing progress in the panel.
-async fn restart(ctx: Context<'_>, reply: &poise::ReplyHandle<'_>) -> String {
-    let shared = &ctx.data().app_state;
-    let _ = reply
-        .edit(ctx, busy(ADD_TITLE, "Stopping the server...").reply())
+async fn restart(progress: &Progress<'_>) -> String {
+    let shared = &progress.ctx.data().app_state;
+    let _ = progress
+        .edit(busy(ADD_TITLE, "Stopping the server..."))
         .await;
     match stop_for_restart(shared).await {
         Ok(true) => {
-            let _ = reply
-                .edit(
-                    ctx,
-                    busy(ADD_TITLE, "Server stopped; starting it again...").reply(),
-                )
+            let _ = progress
+                .edit(busy(ADD_TITLE, "Server stopped; starting it again..."))
                 .await;
             wait_until_back(shared).await
         }
@@ -181,13 +220,18 @@ mod tests {
     /// New maps restart an empty server by themselves, and nobody else's.
     #[test]
     fn installing_restarts_only_an_empty_running_server() {
-        assert_eq!(auto_restart(&Phase::Running, 0), AutoRestart::Now);
-        assert_eq!(auto_restart(&Phase::Starting, 0), AutoRestart::Now);
-        let AutoRestart::Skip(busy) = auto_restart(&Phase::Running, 3) else {
+        assert_eq!(auto_restart(&Phase::Running, Some(0)), AutoRestart::Now);
+        assert_eq!(auto_restart(&Phase::Starting, Some(0)), AutoRestart::Now);
+        let AutoRestart::Skip(busy) = auto_restart(&Phase::Running, Some(3)) else {
             panic!("a server with players must not be restarted");
         };
         assert!(busy.contains("3 player(s) are connected"), "{busy}");
-        assert!(busy.contains("Restart server"), "{busy}");
+        assert!(busy.contains("/restart"), "{busy}");
+        // Nobody can say who is on: leave it alone and say why.
+        let AutoRestart::Skip(unknown) = auto_restart(&Phase::Running, None) else {
+            panic!("a server with an unknown player count must not be restarted");
+        };
+        assert!(unknown.contains("unknown"), "{unknown}");
         // Mid-install, mid-restart or shutting down: leave it alone.
         for phase in [
             Phase::Installing("x".into()),
@@ -195,7 +239,7 @@ mod tests {
             Phase::Stopping,
         ] {
             assert!(
-                matches!(auto_restart(&phase, 0), AutoRestart::Skip(_)),
+                matches!(auto_restart(&phase, Some(0)), AutoRestart::Skip(_)),
                 "{phase:?}"
             );
         }

@@ -7,11 +7,11 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tracing::info;
 
-use super::ADD_TITLE;
 use super::parse::Plan;
 use super::report::{changed_any, render_outcomes};
+use super::{ADD_TITLE, Progress};
+use crate::discord::clip;
 use crate::discord::commands::screen::busy;
-use crate::discord::{Context, clip};
 use crate::maps::install::{Done, Outcome, add, add_workshop, sanitize};
 use crate::maps::workshop;
 use crate::net::download::human_size;
@@ -143,12 +143,11 @@ pub(super) async fn run_plan(
 /// Run an install while keeping the panel's progress text fresh. Returns the
 /// notice to show afterwards and whether any file changed.
 pub(super) async fn install(
-    ctx: Context<'_>,
-    reply: &poise::ReplyHandle<'_>,
+    progress: &Progress<'_>,
     fetcher: &Fetcher,
     plan: Plan,
 ) -> (String, bool) {
-    let data = ctx.data();
+    let data = progress.ctx.data();
     let Ok(_guard) = data.maps_lock.try_lock() else {
         return (
             "Another map download or delete is running. Try again when it finishes.".into(),
@@ -167,7 +166,7 @@ pub(super) async fn install(
             _ = tick.tick() => {
                 // Progress is best-effort; a failed edit must not stop the download.
                 let text = rx.borrow().clone();
-                let _ = reply.edit(ctx, busy(ADD_TITLE, &text).reply()).await;
+                let _ = progress.edit(busy(ADD_TITLE, &text)).await;
             }
         }
     };

@@ -12,6 +12,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::Result;
+use tracing::debug;
 
 use crate::maps::vpk::{self, Mission};
 
@@ -81,7 +82,15 @@ pub fn list(addons: &Path) -> Result<Vec<MapFile>> {
         Err(e) => return Err(e.into()),
     };
     for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
+        // A name that is not valid UTF-8 cannot be told apart from another
+        // lossy name, nor deleted by name later, so it is left out.
+        let Ok(name) = entry.file_name().into_string() else {
+            debug!(
+                "Skipping a file in the addons folder whose name is not valid UTF-8: {}",
+                entry.file_name().to_string_lossy()
+            );
+            continue;
+        };
         let Ok(meta) = entry.path().symlink_metadata() else {
             continue;
         };
@@ -105,10 +114,18 @@ pub fn workshop_ids(files: &[MapFile]) -> Vec<String> {
     files
         .iter()
         .map(MapFile::stem)
-        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        .filter(|s| is_workshop_id(s))
         .map(str::to_string)
         .collect()
 }
+
+/// Whether a file stem looks like a Workshop ID: only digits.
+fn is_workshop_id(stem: &str) -> bool {
+    !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Title for a numbered file whose real title is not known (yet).
+const UNRESOLVED_TITLE: &str = "Workshop map";
 
 /// An installed VPK belonging to a campaign.
 #[derive(Debug)]
@@ -136,7 +153,9 @@ pub struct Campaign {
 /// Drop a trailing "Part 2" or "v1.2" so the parts of one upload group.
 fn base_title(title: &str) -> String {
     let t = title.trim_end();
-    let lower = t.to_lowercase();
+    // ASCII only, so the byte offsets found in `lower` are valid in `t` too
+    // (full Unicode lowercasing can change a character's length).
+    let lower = t.to_ascii_lowercase();
     let at_word_start = |i: usize| {
         i.checked_sub(1)
             .and_then(|previous| lower.as_bytes().get(previous))
@@ -189,10 +208,25 @@ pub fn group(files: Vec<MapFile>, steam_titles: &HashMap<String, String>) -> Vec
             .local_title()
             .map(str::to_string)
             .or_else(|| steam_title.clone())
-            .unwrap_or_else(|| f.stem().to_string());
+            .unwrap_or_else(|| {
+                if is_workshop_id(f.stem()) {
+                    UNRESOLVED_TITLE.to_string()
+                } else {
+                    f.stem().to_string()
+                }
+            });
         let clean = base_title(&title);
+        // A file with no name from anywhere but its Workshop ID is shown as
+        // "Workshop map" and stays its own campaign: the ID is the key, since
+        // the shared display title would merge unrelated files.
+        let unresolved =
+            f.local_title().is_none() && steam_title.is_none() && is_workshop_id(f.stem());
         let key = match &f.mission {
             Some(m) if !m.key.is_empty() => format!("mission:{}", m.key),
+            _ if unresolved => format!("file:{}", f.stem()),
+            // A title that is only a suffix ("Part 2", "v3") has no base left,
+            // so the whole title is the key.
+            _ if clean.is_empty() => format!("title:{}", title.to_lowercase()),
             _ => format!("title:{}", clean.to_lowercase()),
         };
         let pending = groups.entry(key.clone()).or_insert_with(|| {
@@ -249,7 +283,7 @@ pub fn group(files: Vec<MapFile>, steam_titles: &HashMap<String, String>) -> Vec
 
 /// Whether a file name has a VPK extension, ignoring case.
 pub(super) fn is_vpk_name(name: &str) -> bool {
-    name.to_lowercase().ends_with(".vpk")
+    name.to_ascii_lowercase().ends_with(".vpk")
 }
 
 #[cfg(test)]
@@ -330,6 +364,64 @@ mod tests {
                 ("uf_m2".into(), String::new())
             ]
         );
+    }
+
+    /// Titles whose lowercase form has other byte lengths still lose their suffix.
+    #[test]
+    fn non_ascii_titles_lose_suffixes_cleanly() {
+        // Turkish capital I with dot: 2 bytes, but 3 bytes when lowercased in full.
+        assert_eq!(base_title("\u{130}stanbul Part 2"), "\u{130}stanbul");
+        assert_eq!(base_title("\u{130}stanbul v1.2"), "\u{130}stanbul");
+        assert_eq!(
+            base_title("\u{130}\u{130}\u{130} part3"),
+            "\u{130}\u{130}\u{130}"
+        );
+        assert_eq!(base_title("\u{130}stanbul"), "\u{130}stanbul");
+    }
+
+    /// Titles that are only a suffix keep their own group, one per title.
+    #[test]
+    fn suffix_only_titles_do_not_merge() {
+        let files = vec![
+            file("a.vpk", Some("Part 2"), None, &["a_1"]),
+            file("b.vpk", Some("v3"), None, &["b_1"]),
+            file("c.vpk", Some("part 2"), None, &["c_1"]),
+        ];
+        let groups = group(files, &HashMap::new());
+        let titles: Vec<&str> = groups.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["Part 2", "v3"]);
+        assert_eq!(groups[0].files.len(), 2, "same title, same campaign");
+    }
+
+    /// A numbered file with no title anywhere is "Workshop map", never its ID,
+    /// and several of them stay separate campaigns.
+    #[test]
+    fn unresolved_workshop_files_are_separate_and_unnumbered() {
+        let files = vec![
+            file("555555555.vpk", None, None, &["x_1"]),
+            file("666666666.vpk", None, None, &["y_1"]),
+            file("777777777.vpk", None, None, &["z_1"]),
+        ];
+        let steam = HashMap::from([("777777777".to_string(), "Found It".to_string())]);
+        let groups = group(files, &steam);
+        let titles: Vec<&str> = groups.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["Workshop map", "Workshop map", "Found It"]);
+        assert!(groups.iter().all(|c| c.files.len() == 1));
+    }
+
+    /// A file whose name is not valid UTF-8 is not listed: it could not be
+    /// deleted by name afterwards.
+    #[test]
+    fn names_that_are_not_utf8_are_skipped() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt as _;
+        let s = Scratch::new("utf8");
+        fs::write(s.addons().join("good.vpk"), vpk::tests::sample()).unwrap();
+        let bad = s.addons().join(OsStr::from_bytes(b"bad\xff.vpk"));
+        fs::write(bad, vpk::tests::sample()).unwrap();
+        let listed = list(&s.addons()).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].file, "good.vpk");
     }
 
     /// Only regular `.vpk` files count: the image's overlay symlinks do not.

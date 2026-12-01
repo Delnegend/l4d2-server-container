@@ -11,6 +11,12 @@ use tokio::time::timeout;
 use crate::discord::Context;
 use crate::state::{AppState, Control};
 
+/// Reply that only the admin who ran the command can see: server and player
+/// names stay out of the channel.
+fn private(text: impl Into<String>) -> CreateReply {
+    CreateReply::default().content(text).ephemeral(true)
+}
+
 /// Restart the game server (asks for force if players are connected)
 #[poise::command(slash_command)]
 pub async fn restart(
@@ -18,33 +24,41 @@ pub async fn restart(
     #[description = "Restart even if players are connected"] force: Option<bool>,
 ) -> Result<()> {
     let shared = ctx.data().app_state.clone();
+    // Taken before anything is awaited, so two requests cannot both pass.
+    let Some(_restart) = shared.try_begin_restart() else {
+        ctx.send(private(ALREADY_RESTARTING)).await?;
+        return Ok(());
+    };
     let phase = shared.phase.borrow().clone();
     if !phase.accepts_restart() {
-        ctx.send(
-            CreateReply::default()
-                .content(format!(
-                    "Can't restart right now: the server is {}.",
-                    phase.label().to_lowercase()
-                ))
-                .ephemeral(true),
-        )
+        ctx.send(private(format!(
+            "Can't restart right now: the server is {}.",
+            phase.label().to_lowercase()
+        )))
         .await?;
         return Ok(());
     }
-    let humans = shared.info.borrow().as_ref().map_or(0, |i| i.players);
-    if humans > 0 && !force.unwrap_or(false) {
-        ctx.send(
-            CreateReply::default()
-                .content(format!(
+    if !force.unwrap_or(false) {
+        match shared.players_online() {
+            Some(0) => {}
+            Some(humans) => {
+                ctx.send(private(format!(
                     "{humans} player(s) are connected. Run `/restart force:True` to restart anyway."
+                )))
+                .await?;
+                return Ok(());
+            }
+            None => {
+                ctx.send(private(
+                    "The number of players is unknown right now (the server is not answering queries), so someone may be connected. Run `/restart force:True` to restart anyway.",
                 ))
-                .ephemeral(true),
-        )
-        .await?;
-        return Ok(());
+                .await?;
+                return Ok(());
+            }
+        }
     }
 
-    let reply = ctx.say("Stopping the server...").await?;
+    let reply = ctx.send(private("Stopping the server...")).await?;
     if !stop_for_restart(&shared).await? {
         reply
             .edit(
@@ -68,15 +82,26 @@ pub async fn restart(
     Ok(())
 }
 
+/// What a second restart request is told while one is under way.
+pub const ALREADY_RESTARTING: &str = "A restart is already in progress.";
+
 /// Ask the supervisor to restart the server and wait for the old process to
-/// stop. `false` means it did not stop within 60 seconds.
+/// stop. `false` means it did not stop within 60 seconds, or the supervisor
+/// dropped the request without confirming the stop.
 ///
 /// # Errors
 /// Returns an error if the supervisor's control channel is closed.
 pub async fn stop_for_restart(app_state: &AppState) -> Result<bool> {
     let (done, stopped) = oneshot::channel();
     app_state.control.send(Control::Restart { done }).await?;
-    Ok(timeout(Duration::from_secs(60), stopped).await.is_ok())
+    Ok(confirmed(&timeout(Duration::from_secs(60), stopped).await))
+}
+
+/// Whether the supervisor confirmed the stop: a dropped sender or a timeout is not.
+const fn confirmed(
+    waited: &Result<Result<(), oneshot::error::RecvError>, tokio::time::error::Elapsed>,
+) -> bool {
+    matches!(waited, Ok(Ok(())))
 }
 
 /// Wait up to 3 minutes for the restarted server to answer queries; the
@@ -101,5 +126,28 @@ pub async fn wait_until_back(app_state: &AppState) -> String {
             "Restarted, but the server is not answering queries yet. Check `/status` in a minute."
                 .into()
         }
+    }
+}
+
+/// Tests for the restart steps.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only a real confirmation counts as stopped.
+    #[tokio::test]
+    async fn a_dropped_confirmation_is_not_a_stop() {
+        let (done, stopped) = oneshot::channel();
+        done.send(()).unwrap();
+        assert!(confirmed(&timeout(Duration::from_secs(1), stopped).await));
+
+        let (done, stopped) = oneshot::channel::<()>();
+        drop(done);
+        assert!(!confirmed(&timeout(Duration::from_secs(1), stopped).await));
+
+        let (_done, stopped) = oneshot::channel::<()>();
+        assert!(!confirmed(
+            &timeout(Duration::from_millis(10), stopped).await
+        ));
     }
 }

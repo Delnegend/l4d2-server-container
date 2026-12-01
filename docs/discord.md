@@ -9,7 +9,7 @@ There are two ways to reach it, and both can be on at once:
 | | In a Discord server | In a DM with the bot |
 |---|---|---|
 | How it gets there | Invited to the server ("guild install") | Added to the admin's own account ("user install"); no shared server needed |
-| Who sees replies | The channel | Only the admin |
+| Who sees replies | Only the admin (every reply is private) | Only the admin |
 | Bot's status line (map, players) | Visible in the member list | Not visible (see [Where you can see it](#where-you-can-see-it)); use `/status` |
 
 ## Setup
@@ -86,13 +86,18 @@ logged with their name and ID.
 | Command | Does |
 |---|---|
 | `/status` | State, mode, uptime, map, player count and the list of connected players (name, score, time on server). |
-| `/restart` | Stops the server cleanly and starts it again, then reports the map once it answers. Refuses while players are connected unless you pass `force:True`. |
+| `/restart` | Stops the server cleanly and starts it again, then reports the map once it answers. Refuses while players are connected, or when the player count is unknown (the server is running but not answering queries), unless you pass `force:True`. A second restart asked for while one is under way is refused ("A restart is already in progress."). |
 | `/add-map` | Opens a form: paste Steam Workshop links or direct links, one per line. Installs them, then restarts the server if nobody is playing. |
 | `/set-map` | Switches the running server to another campaign or chapter: pick from the official campaigns and your installed ones. |
 | `/delete-map` | Deletes an installed custom campaign after you confirm. |
 
-`/set-map` and `/delete-map` answer with one private message (only you can see
-it) that you click through. Both list campaigns **25 a page**, the most a
+**Every reply is private.** `/status` and `/restart` answer so that only you
+can see the reply, even in a server channel, because they show the server's
+name, the map and the players' names. `/set-map`, `/delete-map` and `/add-map`
+are private too.
+
+`/set-map` and `/delete-map` answer with one private message that you click
+through. Both list campaigns **25 a page**, the most a
 Discord dropdown holds, with **Previous** and **Next** buttons whenever there is
 more than one page. `/add-map` opens a form.
 
@@ -186,7 +191,10 @@ does not restart when:
 
 - nothing new was installed (every line was skipped or already up to date),
 - **players are connected**, because a restart disconnects them: the message
-  says how many and leaves it to you (run `/restart` when they are done), and
+  says how many and leaves it to you (run `/restart` when they are done),
+- **the player count is unknown** (the server is running but not answering
+  queries), because someone may be connected: same message, and
+- another restart is **already in progress**, and
 - the server is busy (installing, restarting or shutting down).
 
 **Blocked networks.** Every Steam request is tried directly first. If that
@@ -204,18 +212,19 @@ Other notes:
 - A direct link has to serve the file itself. Pages with a "click to download"
   button (most file hosts) return HTML, which is rejected with a message
   saying so.
+- File names keep only English letters, digits, `.`, `-` and `_`. When other
+  characters had to be replaced (for example Chinese), `_` and 8 letters and
+  digits derived from the original name are added before `.vpk`, so two
+  different names never end up as the same file.
 - A direct link whose file name is already installed is refused (that line is
   reported as skipped); delete the old one first with `/delete-map`.
 - Only regular `.vpk` files directly in `addons/` count as custom maps. The
   image's mod files are symlinks and never show up or get deleted.
 - Workshop titles come from Steam for files named after a Workshop ID, and are
   remembered while the bot runs. If Steam does not answer within 10 seconds, the
-  lists show without them.
+  lists show without them and ask again the next time. A numbered file whose
+  title is still unknown is listed as "Workshop map" (each one on its own).
 
-- File names keep only English letters, digits, `.`, `-` and `_`. When other
-  characters had to be replaced (for example Chinese), `_` and 8 letters and
-  digits derived from the original name are added before `.vpk`, so two
-  different names never end up as the same file.
 ### `/set-map`
 
 Pick a campaign (the official ones and yours, 25 a page), then a chapter from a
@@ -225,7 +234,8 @@ dropdown numbered in play order. The running server moves to it.
 remote console (RCON), using the `RCON_PASSWORD` the server was started with,
 then waits up to 45 seconds for the server to report the new map. Players in
 the middle of a round are moved to it, so if anyone is connected you are asked
-first and told how many.
+first and told how many (or that the count is unknown, when the server is not
+answering queries).
 
 - A map you **added after the server started** cannot be loaded until the
   server restarts (the game only reads its addons at startup). It is marked

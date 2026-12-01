@@ -1,13 +1,12 @@
 //! `/status`: the server's state, current map and who is playing.
 
-use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use poise::CreateReply;
 use poise::serenity_prelude as serenity;
 
-use crate::discord::{Context, GREEN, RED, YELLOW};
+use crate::discord::{Context, GREEN, RED, YELLOW, clip};
 use crate::server::a2s;
 use crate::state::Phase;
 
@@ -21,10 +20,73 @@ fn fmt_duration(secs: u64) -> String {
     }
 }
 
+/// Most characters Discord allows in one embed field.
+const FIELD_MAX: usize = 1024;
+/// The player list stays under this, leaving room below the field limit.
+const PLAYERS_MAX: usize = 1000;
+/// Most players listed by name.
+const PLAYERS_LISTED: usize = 20;
+/// Longest player name shown.
+const NAME_MAX: usize = 40;
+
+/// The "Connected" field: one line per player in a code block, as many as fit
+/// in [`PLAYERS_MAX`] characters (at most [`PLAYERS_LISTED`]), then how many
+/// more there are. `None` for an empty list.
+fn players_field(players: &[a2s::Player]) -> Option<String> {
+    const OPEN: &str = "```\n";
+    const CLOSE: &str = "```";
+    if players.is_empty() {
+        return None;
+    }
+    let lines: Vec<String> = players
+        .iter()
+        .take(PLAYERS_LISTED)
+        .map(|p| {
+            format!(
+                "{} | {} pts | {}\n",
+                clip(&p.name.replace('`', "'"), NAME_MAX),
+                p.score,
+                fmt_duration(
+                    Duration::try_from_secs_f32(p.seconds.max(0.0).floor())
+                        .map_or(u64::MAX, |duration| duration.as_secs())
+                )
+            )
+        })
+        .collect();
+    let budget = PLAYERS_MAX
+        .saturating_sub(OPEN.len())
+        .saturating_sub(CLOSE.len());
+    let used = |n: usize| lines.iter().take(n).map(String::len).sum::<usize>();
+    // The most lines that fit, then fewer until "and N more" fits too.
+    let mut shown = (0..=lines.len())
+        .rev()
+        .find(|&n| used(n) <= budget)
+        .unwrap_or(0);
+    let note = loop {
+        let more = players.len().saturating_sub(shown);
+        if more == 0 {
+            break None;
+        }
+        let note = format!("and {more} more\n");
+        if shown == 0 || used(shown).saturating_add(note.len()) <= budget {
+            break Some(note);
+        }
+        shown = shown.saturating_sub(1);
+    };
+    let body: String = lines
+        .iter()
+        .take(shown)
+        .map(String::as_str)
+        .chain(note.as_deref())
+        .collect();
+    Some(format!("{OPEN}{body}{CLOSE}"))
+}
+
 /// Show the server's state, current map and who is playing
 #[poise::command(slash_command)]
 pub async fn status(ctx: Context<'_>) -> Result<()> {
-    ctx.defer().await?;
+    // Private to the admin: the server and player names are not for the channel.
+    ctx.defer_ephemeral().await?;
     let shared = &ctx.data().app_state;
     let s = &shared.settings;
     let phase = shared.phase.borrow().clone();
@@ -45,10 +107,11 @@ pub async fn status(ctx: Context<'_>) -> Result<()> {
         _ => YELLOW,
     };
     let mut embed = serenity::CreateEmbed::new()
-        .title(
+        .title(clip(
             info.as_ref()
                 .map_or("Left 4 Dead 2 server", |i| i.name.as_str()),
-        )
+            250,
+        ))
         .color(color)
         .field("State", phase.label(), true)
         .field("Mode", s.mode.as_str(), true)
@@ -56,7 +119,11 @@ pub async fn status(ctx: Context<'_>) -> Result<()> {
     match &info {
         Some(i) => {
             embed = embed
-                .field("Map", shared.catalog().label(&i.map), true)
+                .field(
+                    "Map",
+                    clip(&shared.catalog().label(&i.map), FIELD_MAX),
+                    true,
+                )
                 .field("Players", format!("{}/{}", i.players, i.max_players), true);
         }
         None if phase == Phase::Running => {
@@ -68,23 +135,11 @@ pub async fn status(ctx: Context<'_>) -> Result<()> {
         }
         None => {}
     }
-    if let Some(players) = players.filter(|p| !p.is_empty()) {
-        let mut list = String::new();
-        for p in players.iter().take(20) {
-            let _ = writeln!(
-                list,
-                "{} | {} pts | {}",
-                p.name.replace('`', "'"),
-                p.score,
-                fmt_duration(
-                    Duration::try_from_secs_f32(p.seconds.max(0.0).floor())
-                        .map_or(u64::MAX, |duration| duration.as_secs())
-                )
-            );
-        }
-        embed = embed.field("Connected", format!("```\n{list}```"), false);
+    if let Some(list) = players.as_deref().and_then(players_field) {
+        embed = embed.field("Connected", list, false);
     }
-    ctx.send(CreateReply::default().embed(embed)).await?;
+    ctx.send(CreateReply::default().embed(embed).ephemeral(true))
+        .await?;
     Ok(())
 }
 
@@ -92,6 +147,53 @@ pub async fn status(ctx: Context<'_>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A player with the given name and a long-ish session.
+    fn player(name: &str) -> a2s::Player {
+        a2s::Player {
+            name: name.to_string(),
+            score: -123_456,
+            seconds: 7200.0,
+        }
+    }
+
+    /// The player list always fits its Discord field, however many or long.
+    #[test]
+    fn the_player_list_fits_its_field() {
+        assert!(players_field(&[]).is_none());
+
+        let few = players_field(&[player("Ada"), player("Bo`b")]).unwrap();
+        assert!(few.starts_with("```\n") && few.ends_with("```"));
+        assert!(few.contains("Ada | -123456 pts | 2h 00m"), "{few}");
+        assert!(
+            few.contains("Bo'b"),
+            "backticks cannot close the block: {few}"
+        );
+        assert!(!few.contains("more"));
+
+        // Long names, and more players than the list shows.
+        let long_name = "Dài ".repeat(60);
+        let many: Vec<_> = (0..32).map(|_| player(&long_name)).collect();
+        let field = players_field(&many).unwrap();
+        assert!(
+            field.chars().count() <= 1000,
+            "{} chars",
+            field.chars().count()
+        );
+        assert!(field.len() <= 1000, "{} bytes", field.len());
+        assert!(field.contains("more\n```"), "{field}");
+        let listed = field.lines().filter(|l| l.contains(" pts ")).count();
+        assert!(
+            field.contains(&format!("and {} more", 32 - listed)),
+            "{field}"
+        );
+
+        // More than 20 short lines: the first 20, then the rest counted.
+        let crowd: Vec<_> = (0..25).map(|n| player(&format!("p{n}"))).collect();
+        let field = players_field(&crowd).unwrap();
+        assert!(field.contains("and 5 more"), "{field}");
+        assert!(field.len() <= 1000);
+    }
 
     /// Durations use the appropriate units.
     #[test]

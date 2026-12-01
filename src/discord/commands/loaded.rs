@@ -75,21 +75,24 @@ pub(super) struct Loaded {
 /// and refresh the shared catalog so the status line uses the same names.
 pub(super) async fn load(ctx: Context<'_>, fetcher: &Fetcher) -> Result<Loaded> {
     let app_state = &ctx.data().app_state;
+    // Taken before scanning, so a scan that started earlier can never
+    // overwrite the result of one that started later.
+    let ticket = app_state.next_scan_ticket();
     let addons = app_state.settings.addons_dir();
     let files = tokio::task::spawn_blocking(move || list(&addons)).await??;
 
     let fresh: Vec<String> = {
-        let mut cache = app_state
+        let cache = app_state
             .steam_titles
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let fresh: Vec<String> = workshop_ids(&files)
+        workshop_ids(&files)
             .into_iter()
             .filter(|id| !cache.asked.contains(id))
-            .collect();
-        cache.asked.extend(fresh.iter().cloned());
-        fresh
+            .collect()
     };
+    // An ID is only marked as asked once Steam has answered, so a timeout or
+    // a failed request is tried again on the next load.
     if !fresh.is_empty()
         && let Ok(Ok(items)) =
             timeout(Duration::from_secs(10), workshop::details(fetcher, &fresh)).await
@@ -98,12 +101,9 @@ pub(super) async fn load(ctx: Context<'_>, fetcher: &Fetcher) -> Result<Loaded> 
             .steam_titles
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache.known.extend(
-            items
-                .into_iter()
-                .filter(|i| i.result == 1)
-                .map(|i| (i.id, i.title)),
-        );
+        for item in items {
+            cache.record(item.id, item.result, item.title);
+        }
     }
     let titles = app_state
         .steam_titles
@@ -115,7 +115,7 @@ pub(super) async fn load(ctx: Context<'_>, fetcher: &Fetcher) -> Result<Loaded> 
     let catalog = app_state
         .catalog()
         .with_custom(campaigns.iter().map(names::custom_info).collect());
-    app_state.set_catalog(catalog.clone());
+    app_state.set_catalog_if_latest(ticket, catalog.clone());
     Ok(Loaded {
         campaigns,
         catalog: Arc::new(catalog),

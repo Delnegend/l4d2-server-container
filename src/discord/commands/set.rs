@@ -28,15 +28,25 @@ pub async fn set_map(ctx: Context<'_>) -> Result<()> {
     run_session(ctx, "Switch map", "/set-map", View::Play { page: 0 }).await
 }
 
+/// The campaigns the chooser lists, with their index in the catalog: those
+/// with at least one chapter. Paging counts only these, so no page is empty
+/// and every one of them can be reached.
+fn playable(loaded: &Loaded) -> Vec<(usize, &names::CampaignInfo)> {
+    loaded
+        .catalog
+        .campaigns()
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| !c.chapters.is_empty())
+        .collect()
+}
+
 /// Render the campaign chooser: the official campaigns and the installed ones.
 pub(super) fn play_screen(loaded: &Loaded, page: usize, live: &Live, id: &str) -> Parts {
-    let campaigns = loaded.catalog.campaigns();
+    let campaigns = playable(loaded);
     let at = paged(page, campaigns.len());
     let mut options = Vec::new();
-    for (i, c) in campaigns.iter().enumerate().take(at.end).skip(at.start) {
-        if c.chapters.is_empty() {
-            continue;
-        }
+    for (i, c) in campaigns.iter().take(at.end).skip(at.start) {
         let kind = if !c.custom {
             "Official"
         } else if is_loaded(c, live.started) {
@@ -49,7 +59,7 @@ pub(super) fn play_screen(loaded: &Loaded, page: usize, live: &Live, id: &str) -
                 .description(format!("{kind} | {} chapter(s)", c.chapters.len())),
         );
     }
-    let mut desc = format!("{}\n\n", live.status);
+    let mut desc = format!("{}\n\n", clip(&live.status, 3500));
     if options.is_empty() {
         desc.push_str("No maps found.");
     } else {
@@ -160,16 +170,24 @@ pub(super) fn confirm_switch_screen(
     loaded: &Loaded,
     campaign: usize,
     chapter: usize,
-    players: u8,
+    players: Option<u8>,
     id: &str,
 ) -> Option<Parts> {
     let c = loaded.catalog.campaigns().get(campaign)?;
     let chapter = c.chapters.get(chapter)?;
+    let who = players.map_or_else(
+        || {
+            String::from(
+                "The number of players is unknown (the server is not answering queries), so some may be connected. They would all",
+            )
+        },
+        |n| format!("{n} player(s) are connected. They will all"),
+    );
     let embed = CreateEmbed::new()
         .title("Switch the map?")
         .description(clip(
             &format!(
-                "{players} player(s) are connected. They will all be moved to **{}**.",
+                "{who} be moved to **{}**.",
                 names::join_label(&c.title, &chapter.name)
             ),
             3900,
@@ -200,7 +218,7 @@ impl Session<'_> {
                 }
             }
             "playprev" | "playnext" => {
-                let last = paged(0, self.loaded.catalog.campaigns().len())
+                let last = paged(0, playable(&self.loaded).len())
                     .pages
                     .saturating_sub(1);
                 if let View::Play { page } = &mut self.view {
@@ -245,15 +263,11 @@ impl Session<'_> {
         if !valid {
             return;
         }
-        let players = self
-            .ctx
-            .data()
-            .app_state
-            .info
-            .borrow()
-            .as_ref()
-            .map_or(0, |i| i.players);
-        if players > 0 {
+        // Unknown while the server is running counts as "maybe": ask first.
+        let players = self.ctx.data().app_state.players_online();
+        if players == Some(0) {
+            self.switch_map(campaign, chapter).await;
+        } else {
             let current = std::mem::replace(&mut self.view, View::Play { page: 0 });
             self.view = View::ConfirmSwitch {
                 campaign,
@@ -261,8 +275,6 @@ impl Session<'_> {
                 players,
                 back: Box::new(current),
             };
-        } else {
-            self.switch_map(campaign, chapter).await;
         }
     }
 
@@ -310,7 +322,8 @@ mod tests {
     use super::super::screen::paged;
     use super::super::session::render;
     use super::super::testing::{
-        assert_hides_internal_names, buttons, has_dropdown, loaded, option_values, running,
+        assert_hides_internal_names, assert_within_limits, buttons, has_dropdown, loaded,
+        option_values, running, stock,
     };
     use super::*;
     use crate::maps::names;
@@ -378,7 +391,7 @@ mod tests {
             View::ConfirmSwitch {
                 campaign: 0,
                 chapter: 0,
-                players: 3,
+                players: Some(3),
                 back: back(),
             },
         ];
@@ -457,6 +470,74 @@ mod tests {
             seen.extend(on_page);
         }
         assert_eq!(seen.len(), total, "every campaign is on some page");
+    }
+
+    /// Campaigns without chapters are not paged over, so no page is empty and
+    /// every playable campaign is on some page.
+    #[test]
+    fn campaigns_without_chapters_do_not_make_empty_pages() {
+        let live = running();
+        let mut campaigns = stock(80, false);
+        for (n, c) in campaigns.iter_mut().enumerate() {
+            if n % 2 == 1 || n >= 60 {
+                c.chapters.clear();
+            }
+        }
+        let l = Loaded {
+            campaigns: Vec::new(),
+            catalog: Arc::new(names::Catalog::new(campaigns)),
+        };
+        // 30 campaigns have chapters: two pages, not four.
+        assert_eq!(playable(&l).len(), 30);
+        let pages = paged(0, playable(&l).len()).pages;
+        assert_eq!(pages, 2);
+        let mut seen = HashSet::new();
+        for page in 0..pages {
+            let screen = render(&View::Play { page }, &l, &live, "1", false, "/set-map");
+            assert!(has_dropdown(&screen), "page {page} has no maps");
+            seen.extend(option_values(&screen));
+        }
+        let expected: HashSet<String> = (0..60).step_by(2).map(|n| n.to_string()).collect();
+        assert_eq!(seen, expected);
+        // A page past the end shows the last one, which is never empty.
+        let past = render(&View::Play { page: 9 }, &l, &live, "1", false, "/set-map");
+        assert!(has_dropdown(&past));
+        // Nothing playable at all says so.
+        let none = Loaded::default();
+        let screen = render(
+            &View::Play { page: 0 },
+            &none,
+            &live,
+            "1",
+            false,
+            "/set-map",
+        );
+        assert!(!has_dropdown(&screen));
+        assert_eq!(screen.rows.len(), 0);
+    }
+
+    /// A very long status line is cut to fit the message.
+    #[test]
+    fn a_huge_status_line_is_clipped() {
+        let live = Live {
+            status: "Server: **Running** on ".to_string() + &"Dài ".repeat(5000),
+            started: None,
+        };
+        let l = loaded(3, false);
+        let screen = render(&View::Play { page: 0 }, &l, &live, "1", false, "/set-map");
+        assert_within_limits(&screen, "play screen with a huge status");
+    }
+
+    /// The confirmation says when the number of players is not known.
+    #[test]
+    fn the_confirmation_names_the_player_count_or_says_it_is_unknown() {
+        let l = loaded(1, false);
+        let text = |players| {
+            let (embed, _, _) = confirm_switch_screen(&l, 0, 0, players, "1").unwrap();
+            serde_json::to_string(&embed).unwrap()
+        };
+        assert!(text(Some(3)).contains("3 player(s) are connected"));
+        assert!(text(None).contains("unknown"));
     }
 
     /// The paging buttons are only on when there is somewhere to go.
