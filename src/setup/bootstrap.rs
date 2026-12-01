@@ -42,13 +42,6 @@ const EIGHT_PLAYER_FILES: &[&str] = &[
     "l4dmultislots.phrases.txt",
 ];
 
-/// Unlinked from both modded modes when `BLOCK_NO_STEAM_LOGON` is off; vanilla
-/// mode unlinks the whole overlay anyway.
-const BLOCK_LOGON_FILES: &[&str] = &[
-    "l4d2_block_no_steam_logon.smx",
-    "l4d2_block_no_steam_logon.txt",
-];
-
 /// Install server files and prepare the game configuration before startup.
 pub async fn run(app_state: &AppState) -> Result<(), String> {
     let s = &app_state.settings;
@@ -641,11 +634,7 @@ fn setup_mods(s: &Settings, game_dir: &Path) -> Result<()> {
     if s.mode == Mode::SourceMod {
         exclude.extend(EIGHT_PLAYER_FILES);
     }
-    if !s.block_no_steam_logon {
-        info!("BLOCK_NO_STEAM_LOGON is off: leaving the No-Steam-logon bypass unlinked.");
-        exclude.extend(BLOCK_LOGON_FILES);
-    }
-    // Clean up links excluded by the mode or the toggle on a previous run.
+    // Clean up links the current mode leaves out, from a previous run.
     if !exclude.is_empty() && addons.is_dir() {
         unlink_overlay_links(&addons, &s.overlay_dir, Some(&exclude))?;
     }

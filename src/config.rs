@@ -107,8 +107,6 @@ pub struct Settings {
     pub steam_group_exclusive: String,
     /// Administrator identifiers and optional permissions.
     pub admin_users: String,
-    /// Whether to enable the no-Steam-logon bypass.
-    pub block_no_steam_logon: bool,
     /// Additional engine arguments.
     pub extra_args: String,
     /// Description of the installed game manifest.
@@ -374,7 +372,6 @@ impl fmt::Debug for Settings {
             .field("steam_group_id", &self.steam_group_id)
             .field("steam_group_exclusive", &self.steam_group_exclusive)
             .field("admin_users", &self.admin_users)
-            .field("block_no_steam_logon", &self.block_no_steam_logon)
             .field("extra_args", &self.masked_extra_args())
             .field("game_manifest", &self.game_manifest)
             .field("github_token", &self.github_token.as_ref().map(|_| "***"))
@@ -455,7 +452,6 @@ impl Settings {
         let sv_pure = small_int("SV_PURE", &var_or("SV_PURE", "0"), "0", &(-1..=2))?;
 
         let default_players = if mode == Mode::EightPlayers { "8" } else { "4" };
-        let block_raw = var_or("BLOCK_NO_STEAM_LOGON", "1").trim().to_lowercase();
 
         let maps_max_mb = var_or("MAPS_MAX_SIZE_MB", "4096");
         let maps_max_bytes = maps_max_mb
@@ -484,7 +480,6 @@ impl Settings {
             steam_group_id,
             steam_group_exclusive,
             admin_users: var_or("ADMIN_USERS", ""),
-            block_no_steam_logon: !matches!(block_raw.as_str(), "0" | "false" | "no" | "off"),
             extra_args,
             game_manifest: var_or("GAME_MANIFEST", ""),
             github_token: get("GITHUB_TOKEN").filter(|t| !t.is_empty()),

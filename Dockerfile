@@ -167,7 +167,7 @@ RUN set -eux; \
     rm -rf /tmp/mc /tmp/mc.zip; \
     rm -rf /tmp/sourcemod /tmp/left4dhooks.zip /tmp/dl
 
-# l4d2_block_no_steam_logon - bypasses "No Steam logon" drops (toggle: BLOCK_NO_STEAM_LOGON)
+# l4d2_block_no_steam_logon - bypasses "No Steam logon" drops
 RUN set -eux; \
     sm=/opt/l4d2-overlay/left4dead2/addons/sourcemod; \
     curl -fsSL -o /tmp/bnsl.zip \

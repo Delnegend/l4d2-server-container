@@ -307,10 +307,6 @@ fn print_startup(app_state: &AppState) {
         s.mode.as_str()
     );
     info!(
-        "No-Steam-logon bypass: {}",
-        if s.block_no_steam_logon { "on" } else { "off" }
-    );
-    info!(
         "Steam group: {} (exclusive: {})",
         if s.steam_group_id.is_empty() {
             "<none>"
