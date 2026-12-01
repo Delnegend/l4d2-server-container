@@ -65,6 +65,18 @@ Deleting `l4dtoolz.so` and `l4dtoolz.vdf` from `data/left4dead2/addons/` does
 **not** work: the overlay is copied over `addons/` on every start and it carries
 both files. Use the cvar above.
 
+## Why Invite Friends is greyed out
+
+The pause menu's **Invite Friends** button is greyed out on this server, and it
+stays that way on purpose. The button only works for players who joined through
+a Steam *lobby*, and the lobby is exactly what this image removes to lift the
+four-survivor cap. A lobby would bring the cap of four co-op humans back. Players
+who join by IP, the server browser or the Steam group list never go through a
+lobby, so for them the button is off whatever the server does.
+
+To bring a friend in, send them the address (below) or have them find the server
+through the Steam group list.
+
 ## Getting players in is a client problem
 
 Lifting the cap on the server does not widen the L4D2 client lobby, which only
