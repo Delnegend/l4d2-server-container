@@ -25,13 +25,13 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
 use crate::config::Settings;
-use crate::state::Shared;
+use crate::state::AppState;
 
 #[tokio::main]
 async fn main() {
     let settings = Settings::from_env();
     let discord = settings.discord.clone();
-    let (shared, control_rx) = Shared::new(settings);
+    let (shared, control_rx) = AppState::new(settings);
     let shared = Arc::new(shared);
 
     // SIGTERM (container stop) and SIGINT (Ctrl+C) both mean "shut down".

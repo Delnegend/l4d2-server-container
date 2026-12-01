@@ -47,7 +47,7 @@ pub enum Control {
     Restart { done: oneshot::Sender<()> },
 }
 
-pub struct Shared {
+pub struct AppState {
     pub settings: Settings,
     pub phase: watch::Sender<Phase>,
     /// Latest A2S_INFO answer; `None` while the server is down or silent.
@@ -58,10 +58,10 @@ pub struct Shared {
     pub control: mpsc::Sender<Control>,
 }
 
-impl Shared {
-    pub fn new(settings: Settings) -> (Shared, mpsc::Receiver<Control>) {
+impl AppState {
+    pub fn new(settings: Settings) -> (AppState, mpsc::Receiver<Control>) {
         let (control, control_rx) = mpsc::channel(4);
-        let shared = Shared {
+        let app_state = AppState {
             settings,
             phase: watch::Sender::new(Phase::Installing("checking for updates".into())),
             info: watch::Sender::new(None),
@@ -69,7 +69,7 @@ impl Shared {
             started_at: Mutex::new(None),
             control,
         };
-        (shared, control_rx)
+        (app_state, control_rx)
     }
 
     pub fn set_phase(&self, phase: Phase) {

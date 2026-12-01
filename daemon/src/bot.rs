@@ -18,7 +18,7 @@ use crate::download::human_size;
 use crate::fetch::Fetcher;
 use crate::info;
 use crate::maps;
-use crate::state::{Control, Phase, Shared};
+use crate::state::{AppState, Control, Phase};
 use crate::workshop;
 
 const TAG: &str = "Discord";
@@ -27,7 +27,7 @@ const YELLOW: u32 = 0xFAA61A;
 const RED: u32 = 0xED4245;
 
 pub struct Data {
-    shared: Arc<Shared>,
+    app_state: Arc<AppState>,
     allowed: HashSet<u64>,
     /// One map download or delete at a time.
     maps_lock: Mutex<()>,
@@ -36,7 +36,7 @@ pub struct Data {
 type Error = anyhow::Error;
 type Context<'a> = poise::Context<'a, Data, Error>;
 
-pub async fn run(discord: Discord, shared: Arc<Shared>) {
+pub async fn run(discord: Discord, app_state: Arc<AppState>) {
     if discord.allowed_users.is_empty() {
         info!(
             TAG,
@@ -88,9 +88,9 @@ pub async fn run(discord: Discord, shared: Arc<Shared>) {
                     TAG,
                     "Logged in as {}; commands available {place}.", ready.user.name
                 );
-                tokio::spawn(presence_loop(ctx.clone(), shared.clone()));
+                tokio::spawn(presence_loop(ctx.clone(), app_state.clone()));
                 Ok(Data {
-                    shared,
+                    app_state,
                     allowed,
                     maps_lock: Mutex::new(()),
                 })
@@ -198,9 +198,9 @@ fn presence(phase: &Phase, info: Option<&a2s::Info>) -> (String, serenity::Onlin
     }
 }
 
-async fn presence_loop(ctx: serenity::Context, shared: Arc<Shared>) {
-    let mut phase_rx = shared.phase.subscribe();
-    let mut info_rx = shared.info.subscribe();
+async fn presence_loop(ctx: serenity::Context, app_state: Arc<AppState>) {
+    let mut phase_rx = app_state.phase.subscribe();
+    let mut info_rx = app_state.info.subscribe();
     let mut last = None;
     loop {
         let current = {
@@ -241,7 +241,7 @@ fn fmt_duration(secs: u64) -> String {
 #[poise::command(slash_command)]
 async fn status(ctx: Context<'_>) -> Result<()> {
     ctx.defer().await?;
-    let shared = &ctx.data().shared;
+    let shared = &ctx.data().app_state;
     let s = &shared.settings;
     let phase = shared.phase.borrow().clone();
     let info = shared.info.borrow().clone();
@@ -313,7 +313,7 @@ async fn restart(
     ctx: Context<'_>,
     #[description = "Restart even if players are connected"] force: Option<bool>,
 ) -> Result<()> {
-    let shared = ctx.data().shared.clone();
+    let shared = ctx.data().app_state.clone();
     let phase = shared.phase.borrow().clone();
     if !phase.accepts_restart() {
         ctx.send(
@@ -476,7 +476,7 @@ fn campaign_field(c: &maps::Campaign) -> (String, String) {
 #[poise::command(slash_command, rename = "list")]
 async fn maps_list(ctx: Context<'_>) -> Result<()> {
     ctx.defer().await?;
-    let addons = ctx.data().shared.settings.addons_dir();
+    let addons = ctx.data().app_state.settings.addons_dir();
     let files = tokio::task::spawn_blocking(move || maps::list(&addons)).await??;
     let vpks = files.len();
     let total: u64 = files.iter().map(|m| m.size).sum();
@@ -631,8 +631,8 @@ async fn maps_add(
     let reply = ctx.say("Working...").await?;
     let (tx, rx) = tokio::sync::watch::channel(String::from("Working..."));
     let tx = &tx;
-    let addons = data.shared.settings.addons_dir();
-    let max = data.shared.settings.maps_max_bytes;
+    let addons = data.app_state.settings.addons_dir();
+    let max = data.app_state.settings.maps_max_bytes;
     let fetcher = Fetcher::new();
 
     let job = async {
@@ -726,7 +726,7 @@ async fn autocomplete_map(ctx: Context<'_>, partial: &str) -> serenity::CreateAu
     let mut choices = Vec::new();
     // Autocomplete skips command checks, so gate it here too.
     if ctx.data().allowed.contains(&ctx.author().id.get()) {
-        let addons = ctx.data().shared.settings.addons_dir();
+        let addons = ctx.data().app_state.settings.addons_dir();
         let found = tokio::task::spawn_blocking(move || maps::list(&addons))
             .await
             .ok()
@@ -765,7 +765,7 @@ async fn maps_delete(
     let Some(_guard) = maps_guard(ctx).await? else {
         return Ok(());
     };
-    let addons = data.shared.settings.addons_dir();
+    let addons = data.app_state.settings.addons_dir();
     let target = name.clone();
     let result = tokio::task::spawn_blocking(move || maps::delete(&addons, &target)).await?;
     let text = match result {

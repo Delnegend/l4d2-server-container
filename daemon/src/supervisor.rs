@@ -20,7 +20,7 @@ use tokio::time::{sleep, timeout};
 
 use crate::a2s;
 use crate::info;
-use crate::state::{Control, Phase, Shared};
+use crate::state::{AppState, Control, Phase};
 
 const TAG: &str = "Supervisor";
 /// Give up (and let the container restart policy take over) after this many
@@ -66,8 +66,8 @@ struct Engine {
 }
 
 impl Engine {
-    fn spawn(shared: &Shared) -> std::io::Result<Engine> {
-        let s = &shared.settings;
+    fn spawn(app_state: &AppState) -> std::io::Result<Engine> {
+        let s = &app_state.settings;
         let cmd = s.srcds_command();
         let mut child = Command::new(&cmd[0])
             .args(&cmd[1..])
@@ -164,19 +164,19 @@ fn print_self_check_failure(port: u16) {
 
 /// Find the query address (logging the self-check result on the first boot),
 /// then keep `shared.info` fresh until aborted.
-async fn poll_status(shared: Arc<Shared>, report_self_check: bool) {
-    let port = shared.settings.port;
+async fn poll_status(app_state: Arc<AppState>, report_self_check: bool) {
+    let port = app_state.settings.port;
     let mut found = false;
     for _ in 0..CHECK_ATTEMPTS {
         sleep(CHECK_DELAY).await;
         if let Some((addr, info)) = a2s::locate(port).await {
-            *shared.query_addr.lock().unwrap() = Some(addr);
-            shared.info.send_replace(Some(info));
+            *app_state.query_addr.lock().unwrap() = Some(addr);
+            app_state.info.send_replace(Some(info));
             found = true;
             break;
         }
     }
-    shared.set_phase(Phase::Running);
+    app_state.set_phase(Phase::Running);
     if report_self_check {
         if found {
             info!(
@@ -190,7 +190,7 @@ async fn poll_status(shared: Arc<Shared>, report_self_check: bool) {
 
     loop {
         sleep(POLL_EVERY).await;
-        let known = shared.query_addr();
+        let known = app_state.query_addr();
         let result = match known {
             Some(addr) => a2s::query_info(addr).await.ok().map(|i| (addr, i)),
             None => None,
@@ -201,11 +201,11 @@ async fn poll_status(shared: Arc<Shared>, report_self_check: bool) {
         };
         match result {
             Some((addr, info)) => {
-                *shared.query_addr.lock().unwrap() = Some(addr);
-                shared.info.send_replace(Some(info));
+                *app_state.query_addr.lock().unwrap() = Some(addr);
+                app_state.info.send_replace(Some(info));
             }
             None => {
-                shared.info.send_replace(None);
+                app_state.info.send_replace(None);
             }
         }
     }
@@ -214,7 +214,7 @@ async fn poll_status(shared: Arc<Shared>, report_self_check: bool) {
 /// Supervise the engine until the container is told to stop. Returns the
 /// daemon's exit code.
 pub async fn run(
-    shared: Arc<Shared>,
+    app_state: Arc<AppState>,
     mut control: mpsc::Receiver<Control>,
     mut shutdown: watch::Receiver<bool>,
 ) -> i32 {
@@ -223,9 +223,9 @@ pub async fn run(
     let mut first_boot = true;
 
     loop {
-        shared.set_phase(Phase::Starting);
-        shared.info.send_replace(None);
-        let mut engine = match Engine::spawn(&shared) {
+        app_state.set_phase(Phase::Starting);
+        app_state.info.send_replace(None);
+        let mut engine = match Engine::spawn(&app_state) {
             Ok(e) => e,
             Err(e) => {
                 eprintln!("[{TAG}] Could not start srcds_run: {e}");
@@ -233,7 +233,7 @@ pub async fn run(
             }
         };
         if first_boot {
-            let s = &shared.settings;
+            let s = &app_state.settings;
             println!("==================================================");
             println!(" Starting SRCDS on Port {}, Map {} ", s.port, s.default_map);
             println!("==================================================");
@@ -279,8 +279,8 @@ pub async fn run(
             );
         }
         info!(TAG, "Server started (pid {}).", engine.pid);
-        *shared.started_at.lock().unwrap() = Some(Instant::now());
-        let poller = tokio::spawn(poll_status(shared.clone(), first_boot));
+        *app_state.started_at.lock().unwrap() = Some(Instant::now());
+        let poller = tokio::spawn(poll_status(app_state.clone(), first_boot));
         first_boot = false;
 
         enum Outcome {
@@ -302,18 +302,18 @@ pub async fn run(
         // Wait for the abort to land so a late write cannot clobber the phase.
         poller.abort();
         let _ = poller.await;
-        shared.info.send_replace(None);
-        *shared.started_at.lock().unwrap() = None;
+        app_state.info.send_replace(None);
+        *app_state.started_at.lock().unwrap() = None;
 
         match outcome {
             Outcome::Shutdown => {
-                shared.set_phase(Phase::Stopping);
+                app_state.set_phase(Phase::Stopping);
                 info!(TAG, "Stop requested; shutting the server down.");
                 stop(&mut engine, &mut exits).await;
                 return 0;
             }
             Outcome::Restart(done) => {
-                shared.set_phase(Phase::Restarting);
+                app_state.set_phase(Phase::Restarting);
                 info!(TAG, "Restart requested.");
                 stop(&mut engine, &mut exits).await;
                 let _ = done.send(());
@@ -335,7 +335,7 @@ pub async fn run(
                     );
                     return 1;
                 }
-                shared.set_phase(Phase::Crashed(how));
+                app_state.set_phase(Phase::Crashed(how));
                 info!(TAG, "Starting it again in {}s.", CRASH_BACKOFF.as_secs());
                 tokio::select! {
                     _ = sleep(CRASH_BACKOFF) => {}

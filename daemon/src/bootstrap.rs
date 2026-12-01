@@ -17,7 +17,7 @@ use crate::config::{self, Mode, Settings};
 use crate::download::{self, human_size};
 use crate::info;
 use crate::log::fail;
-use crate::state::{Phase, Shared};
+use crate::state::{AppState, Phase};
 
 const TAG: &str = "Bootstrap";
 const RELEASE_REPO: &str = "Delnegend/l4d2-server-container";
@@ -39,13 +39,13 @@ const BLOCK_LOGON_FILES: &[&str] = &[
     "l4d2_block_no_steam_logon.txt",
 ];
 
-pub async fn run(shared: &Shared) {
-    let s = &shared.settings;
+pub async fn run(app_state: &AppState) {
+    let s = &app_state.settings;
     println!("==================================================");
     println!(" Left 4 Dead 2 Linux Dedicated Server            ");
     println!("==================================================");
 
-    ensure_server_files(shared).await;
+    ensure_server_files(app_state).await;
     if !s.game_manifest.is_empty() {
         info!(TAG, "Game manifest: {}.", s.game_manifest);
     }
@@ -127,8 +127,8 @@ async fn fetch_latest_release(s: &Settings, client: &reqwest::Client) -> Result<
         .find(|r| r.tag_name.starts_with("vanilla-")))
 }
 
-async fn ensure_server_files(shared: &Shared) {
-    let s = &shared.settings;
+async fn ensure_server_files(app_state: &AppState) {
+    let s = &app_state.settings;
     let data_dir = &s.data_dir;
     let installed = installed_tag(data_dir);
     let has_installed =
@@ -210,7 +210,7 @@ async fn ensure_server_files(shared: &Shared) {
     }
 
     let download_dir = data_dir.join(".download");
-    let result = install_release(shared, &client, &release, &download_dir).await;
+    let result = install_release(app_state, &client, &release, &download_dir).await;
     let _ = fs::remove_dir_all(&download_dir);
     match result {
         Ok(()) => info!(TAG, "Server files ready ({target})."),
@@ -219,12 +219,12 @@ async fn ensure_server_files(shared: &Shared) {
 }
 
 async fn install_release(
-    shared: &Shared,
+    app_state: &AppState,
     client: &reqwest::Client,
     release: &Release,
     download_dir: &Path,
 ) -> Result<()> {
-    let data_dir = shared.settings.data_dir.clone();
+    let data_dir = app_state.settings.data_dir.clone();
     let assets: Vec<Asset> = release
         .assets
         .iter()
@@ -271,14 +271,14 @@ async fn install_release(
             part += 1;
             l
         };
-        download_with_retry(shared, client, asset, &dest, &label).await?;
+        download_with_retry(app_state, client, asset, &dest, &label).await?;
     }
 
-    shared.set_phase(Phase::Installing("verifying".into()));
+    app_state.set_phase(Phase::Installing("verifying".into()));
     let dir = download_dir.to_path_buf();
     tokio::task::spawn_blocking(move || verify_checksums(&dir)).await??;
 
-    shared.set_phase(Phase::Installing("unpacking".into()));
+    app_state.set_phase(Phase::Installing("unpacking".into()));
     let dir = download_dir.to_path_buf();
     let dest = data_dir.clone();
     tokio::task::spawn_blocking(move || extract(&dir, &dest)).await??;
@@ -291,7 +291,7 @@ async fn install_release(
 }
 
 async fn download_with_retry(
-    shared: &Shared,
+    app_state: &AppState,
     client: &reqwest::Client,
     asset: &Asset,
     dest: &Path,
@@ -324,7 +324,7 @@ async fn download_with_retry(
                         mb(done),
                         mb(total)
                     );
-                    shared.set_phase(Phase::Installing(format!("{label}, {pct}%")));
+                    app_state.set_phase(Phase::Installing(format!("{label}, {pct}%")));
                 }
             },
         )
