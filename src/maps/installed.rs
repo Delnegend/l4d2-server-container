@@ -109,6 +109,20 @@ pub fn list(addons: &Path) -> Result<Vec<MapFile>> {
     Ok(out)
 }
 
+/// Total size of the custom VPKs in `addons`: regular `.vpk` files only, so the
+/// image's mod overlay (symlinks) does not count. A missing folder is empty.
+pub fn installed_bytes(addons: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(addons) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|e| is_vpk_name(&e.file_name().to_string_lossy()))
+        .filter_map(|e| e.path().symlink_metadata().ok())
+        .filter(std::fs::Metadata::is_file)
+        .fold(0u64, |total, meta| total.saturating_add(meta.len()))
+}
+
 /// File names that are Workshop IDs, for a title lookup.
 pub fn workshop_ids(files: &[MapFile]) -> Vec<String> {
     files
@@ -422,6 +436,21 @@ mod tests {
         let listed = list(&s.addons()).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].file, "good.vpk");
+    }
+
+    /// The total counts real `.vpk` files only: not links, other files or folders.
+    #[test]
+    fn installed_bytes_counts_only_real_vpks() {
+        let s = Scratch::new("bytes");
+        assert_eq!(installed_bytes(&s.addons().join("missing")), 0);
+        assert_eq!(installed_bytes(&s.addons()), 0);
+        fs::write(s.addons().join("a.vpk"), [0u8; 100]).unwrap();
+        fs::write(s.addons().join("B.VPK"), [0u8; 50]).unwrap();
+        fs::write(s.addons().join("notes.txt"), [0u8; 1000]).unwrap();
+        fs::create_dir_all(s.addons().join("dir.vpk")).unwrap();
+        std::os::unix::fs::symlink(s.addons().join("a.vpk"), s.addons().join("link.vpk")).unwrap();
+        // `.incoming` (partial downloads) is a folder and does not count.
+        assert_eq!(installed_bytes(&s.addons()), 150);
     }
 
     /// Only regular `.vpk` files count: the image's overlay symlinks do not.

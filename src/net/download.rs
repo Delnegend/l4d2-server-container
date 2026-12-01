@@ -57,6 +57,8 @@ const CEILING_FLOOR: Duration = Duration::from_mins(10);
 /// Speed assumed when turning the size limit into a hard time ceiling, in
 /// bytes per second (64 KiB/s).
 const CEILING_RATE: u64 = 64 * 1024;
+/// Whatever the size limit, no download may take longer than this.
+const CEILING_MAX: Duration = Duration::from_hours(1);
 
 /// The time and speed rules for one download.
 #[derive(Clone, Copy, Debug)]
@@ -81,12 +83,13 @@ impl Pace {
     };
 
     /// Hard limit on the whole transfer: the larger of the floor and the
-    /// time the size limit would take at the ceiling speed.
+    /// time the size limit would take at the ceiling speed, but never more
+    /// than [`CEILING_MAX`].
     fn ceiling(&self, max_bytes: Option<u64>) -> Duration {
         let proportional = max_bytes
             .and_then(|max| max.checked_div(self.ceiling_rate))
             .map_or(Duration::ZERO, Duration::from_secs);
-        self.ceiling_floor.max(proportional)
+        self.ceiling_floor.max(proportional).min(CEILING_MAX)
     }
 
     /// Whether a transfer that has received `done` bytes in `elapsed` must be
@@ -281,13 +284,15 @@ mod tests {
         assert!(msg.is_some_and(|m| m.starts_with("the download is too slow")));
     }
 
-    /// The overall ceiling is the larger of 10 minutes and the size limit at 64 KiB/s.
+    /// The overall ceiling is the larger of 10 minutes and the size limit at
+    /// 64 KiB/s, and never more than an hour.
     #[test]
     fn ceiling_scales_with_the_limit() {
         let p = Pace::STANDARD;
         assert_eq!(p.ceiling(None), Duration::from_secs(600));
         assert_eq!(p.ceiling(Some(1 << 20)), Duration::from_secs(600));
-        assert_eq!(p.ceiling(Some(4096 << 20)), Duration::from_secs(65_536));
+        assert_eq!(p.ceiling(Some(100 << 20)), Duration::from_secs(1_600));
+        assert_eq!(p.ceiling(Some(4096 << 20)), Duration::from_hours(1));
         // A fast, steady transfer is still stopped past the ceiling.
         assert!(
             p.verdict(u64::MAX, Duration::from_secs(601), Some(1 << 20))

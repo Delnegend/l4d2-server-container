@@ -28,7 +28,7 @@ Copy `.env.example` to `.env` and edit it. Compose passes each of these through.
 | `DISCORD_TOKEN` | `""` | Bot token for the Discord control bot. Empty turns the bot off. See [discord.md](discord.md). |
 | `DISCORD_ALLOWED_USERS` | `""` | Comma-separated Discord user IDs allowed to use the bot. Empty means nobody. |
 | `DISCORD_GUILD_ID` | `""` | Discord server ID that gets its own instant copy of the slash commands. Empty: they work in every server the bot is in. DMs with the bot work either way. |
-| `MAPS_MAX_SIZE_MB` | `4096` | Largest file `/download-map` will download, and the most a ZIP may unpack to. |
+| `MAPS_MAX_TOTAL_MB` | `10240` | The most all custom maps together may take up (10 GB by default), counted from the `.vpk` files in `addons/` and not from the image's own mod files. `/download-map` refuses what would not fit. There is no limit per map. |
 | `RUST_LOG` | `""` | How much `l4d2d` logs, in the [`tracing` filter format](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html). Empty (or invalid) keeps the default, `warn,l4d2d=info`: this program at `info`, libraries at `warn`. `error` is quiet, `info` also shows the Discord library's connection lines. Does not affect the game server's own output. |
 
 Text values that end up inside `server.cfg` (`SERVER_NAME`, `RCON_PASSWORD`,

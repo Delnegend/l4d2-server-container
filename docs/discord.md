@@ -51,7 +51,7 @@ There are two ways to reach it, and both can be on at once:
 | `DISCORD_TOKEN` | empty | Bot token. Empty turns the bot off; the game server runs either way. |
 | `DISCORD_ALLOWED_USERS` | empty | Comma-separated user IDs allowed to run commands. Empty means nobody (fails closed). |
 | `DISCORD_GUILD_ID` | empty | Give this one server its own copy of the commands, which appears immediately. Empty: the commands work in every server the bot is in, which can take a while to show up after a change. DMs work either way. |
-| `MAPS_MAX_SIZE_MB` | `4096` | Largest file `/download-map` downloads, and the most a ZIP may unpack to. |
+| `MAPS_MAX_TOTAL_MB` | `10240` | The most all custom maps together may take up in `addons/`. There is no limit per map. |
 
 ## Developer Portal settings
 
@@ -169,15 +169,23 @@ are reported as skipped while the rest still install.
 **Limits on one run.** So a huge collection cannot fill the disk or tie the bot
 up, one `/download-map` run installs at most **50 Workshop items**. Anything past
 that (including required items and parts found along the way) is reported as
-skipped with the reason "too many items in one run". The items of one run may
-also add up to at most **4 times** `MAPS_MAX_SIZE_MB`; items that would go over
-are skipped with a message saying so. A collection that lists more than 500
-items is refused. Run `/download-map` again with the skipped ones to continue.
+skipped with the reason "too many items in one run". A collection that lists
+more than 500 items is refused. Run `/download-map` again with the skipped ones
+to continue.
+
+**Room for maps.** All custom maps together may take up at most
+`MAPS_MAX_TOTAL_MB` (10 GB by default); there is no limit per map. Before each
+download the bot works out what is left. A Workshop item or file that would not
+fit is skipped with a message that says how much is left, a ZIP that unpacks to
+more than what is left is refused, and with no room at all it says the folder is
+full. An item that replaces its own older copy gets that copy's size back. Every
+`/download-map` answer ends with "Maps folder: X of Y used". Delete maps with
+`/delete-map` to make room.
 
 **Downloads that stall.** A download that is too slow is stopped with "the
 download is too slow": after the first 30 seconds it must average at least
 32 KiB/s, and a whole download may never take longer than the larger of 10
-minutes and the size limit at 64 KiB/s. This keeps one stuck server from
+minutes and the room left at 64 KiB/s, but never more than an hour. This keeps one stuck server from
 blocking every other `/download-map` and `/delete-map`. A Workshop file whose size
 does not match what Steam announced is rejected as incomplete.
 

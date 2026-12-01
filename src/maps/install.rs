@@ -6,11 +6,12 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 
-use super::installed::{MapFile, is_vpk_name};
+use super::installed::{MapFile, installed_bytes, is_vpk_name};
 use crate::maps::vpk;
 use crate::maps::workshop;
+use crate::net::download::TooLarge;
 use crate::net::download::human_size;
 use crate::net::fetch::Fetcher;
 
@@ -75,6 +76,36 @@ pub fn name_from_url(url: &str) -> String {
     sanitize(segment)
 }
 
+/// How much more the custom maps may take: the global `limit`, minus what is
+/// `used`, plus `freed` (a file about to be replaced).
+///
+/// # Errors
+/// Fails with a plain message when nothing is left.
+fn room_left(limit: u64, used: u64, freed: u64) -> Result<u64> {
+    let room = limit.saturating_sub(used).saturating_add(freed);
+    if room == 0 {
+        bail!(
+            "the maps folder is full ({} of {} used). Delete a map first",
+            human_size(used),
+            human_size(limit)
+        );
+    }
+    Ok(room)
+}
+
+/// Turn a "file is too large" failure into one that talks about the maps limit.
+fn out_of_room(error: anyhow::Error, limit: u64, used: u64) -> anyhow::Error {
+    if error.is::<TooLarge>() {
+        anyhow!(
+            "it does not fit: the maps folder uses {} of its {} limit",
+            human_size(used),
+            human_size(limit)
+        )
+    } else {
+        error
+    }
+}
+
 /// Download `url` and install every VPK it contains (a bare VPK, or a ZIP of
 /// them). Returns what was installed.
 ///
@@ -85,9 +116,11 @@ pub async fn add(
     fetcher: &Fetcher,
     url: &str,
     name_hint: &str,
-    max_bytes: u64,
+    limit: u64,
     progress: impl FnMut(u64, Option<u64>),
 ) -> Result<Vec<MapFile>> {
+    let used = installed_bytes(addons);
+    let room = room_left(limit, used, 0)?;
     let incoming = addons.join(".incoming");
     fs::create_dir_all(&incoming)?;
     let download = incoming.join("direct.part");
@@ -96,16 +129,17 @@ pub async fn add(
             .download(
                 &|c: &reqwest::Client| c.get(url),
                 &download,
-                Some(max_bytes),
+                Some(room),
                 progress,
             )
-            .await?;
+            .await
+            .map_err(|e| out_of_room(e, limit, used))?;
         let addons = addons.to_path_buf();
         let incoming = incoming.clone();
         let download = download.clone();
         let name_hint = sanitize(name_hint);
         tokio::task::spawn_blocking(move || {
-            install_download(&addons, &incoming, &download, &name_hint, max_bytes)
+            install_download(&addons, &incoming, &download, &name_hint, room)
         })
         .await?
     }
@@ -142,24 +176,19 @@ pub async fn add_workshop(
     addons: &Path,
     fetcher: &Fetcher,
     items: Vec<workshop::Item>,
-    max_bytes: u64,
+    limit: u64,
     mut status: impl FnMut(String),
 ) -> Vec<Outcome> {
     let incoming = addons.join(".incoming");
     let mut items = items;
-    workshop::limit_run(&mut items, max_bytes);
+    workshop::limit_run(&mut items);
     let total = items.len();
     let mut out = Vec::new();
     for (n, item) in items.into_iter().enumerate() {
         // The title is enough: the Workshop ID is not something to show.
         let label = item.title.clone();
-        let result = install_workshop_item(
-            addons,
-            &incoming,
-            fetcher,
-            &item,
-            max_bytes,
-            |done, size| {
+        let result =
+            install_workshop_item(addons, &incoming, fetcher, &item, limit, |done, size| {
                 let pct = size.filter(|&s| s > 0).map(|s| {
                     format!(
                         " ({}%)",
@@ -177,10 +206,9 @@ pub async fn add_workshop(
                     size.map_or_default(|s| format!(" of {}", human_size(s))),
                     pct.unwrap_or_default()
                 ));
-            },
-        )
-        .await
-        .map_err(|e| format!("{e:#}"));
+            })
+            .await
+            .map_err(|e| format!("{e:#}"));
         out.push(Outcome { label, result });
     }
     let _ = fs::remove_dir_all(&incoming);
@@ -193,7 +221,7 @@ async fn install_workshop_item(
     incoming: &Path,
     fetcher: &Fetcher,
     item: &workshop::Item,
-    max_bytes: u64,
+    limit: u64,
     progress: impl FnMut(u64, Option<u64>),
 ) -> Result<Done> {
     if let Some(why) = &item.skip {
@@ -214,24 +242,29 @@ async fn install_workshop_item(
     if workshop::is_preview_url(url) {
         bail!("it is a collection or preview only, with no game file");
     }
-    if item.file_size > max_bytes {
-        bail!(
-            "it is {} but the limit is {}",
-            human_size(item.file_size),
-            human_size(max_bytes)
-        );
-    }
     let target = addons.join(format!("{}.vpk", item.id));
-    let existed = match target.symlink_metadata() {
+    // The size of the file this one replaces, which is given back to the budget.
+    let replaced = match target.symlink_metadata() {
         Ok(meta) if meta.is_file() && is_current(meta.len(), meta.modified().ok(), item) => {
             return Ok(Done::Current);
         }
         Ok(meta) if !meta.is_file() => {
             bail!("{} exists and is not a regular file", target.display())
         }
-        Ok(_) => true,
-        Err(_) => false,
+        Ok(meta) => Some(meta.len()),
+        Err(_) => None,
     };
+    let existed = replaced.is_some();
+    let used = installed_bytes(addons);
+    let room = room_left(limit, used, replaced.unwrap_or(0))?;
+    if item.file_size > room {
+        bail!(
+            "it is {} but only {} is left of the {} limit for maps. Delete a map first",
+            human_size(item.file_size),
+            human_size(room),
+            human_size(limit)
+        );
+    }
     fs::create_dir_all(incoming)?;
     let part = incoming.join(format!("{}.part", item.id));
     fetcher
@@ -241,10 +274,11 @@ async fn install_workshop_item(
                     .header(reqwest::header::USER_AGENT, "Valve/Steam")
             },
             &part,
-            Some(max_bytes),
+            Some(room),
             progress,
         )
-        .await?;
+        .await
+        .map_err(|e| out_of_room(e, limit, used))?;
     let file = format!("{}.vpk", item.id);
     let expected = item.file_size;
     let map = tokio::task::spawn_blocking(move || -> Result<MapFile> {
@@ -335,7 +369,7 @@ fn install_download(
     incoming: &Path,
     download: &Path,
     name_hint: &str,
-    max_bytes: u64,
+    room: u64,
 ) -> Result<Vec<MapFile>> {
     let mut head = [0u8; 4];
     fs::File::open(download)?
@@ -351,7 +385,7 @@ fn install_download(
         };
         vec![(download.to_path_buf(), name)]
     } else if head == *b"PK\x03\x04" {
-        unzip_vpks(download, incoming, max_bytes)?
+        unzip_vpks(download, incoming, room)?
     } else {
         bail!(
             "the download is neither a .vpk nor a .zip (check that the link points at the file itself, not a web page)"
@@ -380,8 +414,8 @@ fn install_download(
     place_all(addons, ready, |from, to| fs::rename(from, to))
 }
 
-/// Extract VPKs from an archive while enforcing the total size limit.
-fn unzip_vpks(zip_path: &Path, incoming: &Path, max_bytes: u64) -> Result<Vec<(PathBuf, String)>> {
+/// Extract VPKs from an archive, never writing more than `room` bytes in all.
+fn unzip_vpks(zip_path: &Path, incoming: &Path, room: u64) -> Result<Vec<(PathBuf, String)>> {
     let mut archive = zip::ZipArchive::new(fs::File::open(zip_path)?).context("unreadable ZIP")?;
     let mut out = Vec::new();
     let mut total: u64 = 0;
@@ -406,13 +440,13 @@ fn unzip_vpks(zip_path: &Path, incoming: &Path, max_bytes: u64) -> Result<Vec<(P
         let staged = incoming.join(format!("{}.vpk.part", out.len()));
         let mut dest = fs::File::create(&staged)?;
         // Cap what is written, whatever the ZIP's headers claim.
-        let budget = max_bytes.saturating_sub(total);
+        let budget = room.saturating_sub(total);
         let written = std::io::copy(&mut (&mut entry).take(budget.saturating_add(1)), &mut dest)?;
         total = total.saturating_add(written);
         if written > budget {
             bail!(
-                "the ZIP unpacks to more than the limit of {}",
-                human_size(max_bytes)
+                "the ZIP is too big for the space left for maps ({})",
+                human_size(room)
             );
         }
         out.push((staged, name));
@@ -605,6 +639,77 @@ mod tests {
         assert!(matches!(done, Done::Installed(_)));
     }
 
+    /// What is left is the global limit minus what is used, with a replaced
+    /// file given back, and a full folder says so.
+    #[test]
+    fn room_is_what_is_left_of_the_limit() {
+        assert_eq!(room_left(100, 40, 0).unwrap(), 60);
+        assert_eq!(room_left(100, 40, 10).unwrap(), 70);
+        assert_eq!(room_left(100, 0, 0).unwrap(), 100);
+        // Over the limit already (the limit was lowered): nothing is left.
+        for used in [100, 150] {
+            let err = room_left(100, used, 0).unwrap_err().to_string();
+            assert!(err.contains("folder is full"), "{err}");
+        }
+        // Replacing a file in a full folder is still possible.
+        assert_eq!(room_left(100, 100, 30).unwrap(), 30);
+    }
+
+    /// A direct download into a full maps folder is refused before any request.
+    #[tokio::test]
+    async fn a_full_folder_refuses_direct_downloads() {
+        let s = Scratch::new("dfull");
+        let sample = vpk::tests::sample();
+        fs::write(s.addons().join("old.vpk"), &sample).unwrap();
+        let limit = u64::try_from(sample.len()).unwrap();
+        let fetcher = Fetcher::new().unwrap();
+        let err = add(
+            &s.addons(),
+            &fetcher,
+            "http://127.0.0.1:1/new.vpk",
+            "new.vpk",
+            limit,
+            |_, _| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("folder is full"), "{err:#}");
+    }
+
+    /// A Workshop item bigger than what is left is refused up front, but a file
+    /// that is being replaced gives its own size back.
+    #[tokio::test]
+    async fn workshop_items_must_fit_the_global_limit() {
+        let s = Scratch::new("wroom");
+        let sample = vpk::tests::sample();
+        let len = u64::try_from(sample.len()).unwrap();
+        fs::write(s.addons().join("other.vpk"), &sample).unwrap();
+        let fetcher = Fetcher::new().unwrap();
+        let try_install = |id: &str, declared: u64, limit: u64| {
+            let item = workshop::Item::for_test(id, "http://127.0.0.1:1/", declared);
+            let (addons, incoming) = (s.addons(), s.incoming());
+            let fetcher = &fetcher;
+            async move {
+                install_workshop_item(&addons, &incoming, fetcher, &item, limit, |_, _| {}).await
+            }
+        };
+        // 5 bytes left, the item is `len`.
+        let err = try_install("12345678", len, len + 5).await.unwrap_err();
+        let text = err.to_string();
+        assert!(
+            text.contains("left of the") && text.contains("Delete a map"),
+            "{text}"
+        );
+
+        // Replacing `<id>.vpk` (same length, newer on Steam) frees its own size,
+        // so it passes the size check and only fails on the unreachable address.
+        fs::write(s.addons().join("23456789.vpk"), &sample).unwrap();
+        let err = try_install("23456789", len + 1, 2 * len + 2)
+            .await
+            .unwrap_err();
+        assert!(!err.to_string().contains("left of the"), "{err:#}");
+    }
+
     #[tokio::test]
     async fn workshop_ids_cannot_escape_addons() {
         let s = Scratch::new("wid");
@@ -690,7 +795,7 @@ mod tests {
 
         fs::write(&dl, zip_of(&[("big.vpk", &vec![0u8; 4096])])).unwrap();
         let err = install_download(&s.addons(), &s.incoming(), &dl, "x.zip", 1024).unwrap_err();
-        assert!(err.to_string().contains("more than the limit"));
+        assert!(err.to_string().contains("too big for the space left"));
     }
 
     #[test]

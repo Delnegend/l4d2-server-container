@@ -113,8 +113,8 @@ pub struct Settings {
     pub game_manifest: String,
     /// Optional GitHub API token.
     pub github_token: Option<String>,
-    /// Maximum map download size in bytes.
-    pub maps_max_bytes: u64,
+    /// Most the custom maps may take up in total, in bytes.
+    pub maps_limit_bytes: u64,
     /// Optional Discord bot configuration.
     pub discord: Option<Discord>,
 }
@@ -375,7 +375,7 @@ impl fmt::Debug for Settings {
             .field("extra_args", &self.masked_extra_args())
             .field("game_manifest", &self.game_manifest)
             .field("github_token", &self.github_token.as_ref().map(|_| "***"))
-            .field("maps_max_bytes", &self.maps_max_bytes)
+            .field("maps_limit_bytes", &self.maps_limit_bytes)
             .field("discord", &self.discord)
             .finish()
     }
@@ -453,16 +453,15 @@ impl Settings {
 
         let default_players = if mode == Mode::EightPlayers { "8" } else { "4" };
 
-        let maps_max_mb = var_or("MAPS_MAX_SIZE_MB", "4096");
-        let maps_max_bytes = maps_max_mb
-            .trim()
-            .parse::<u64>()
-            .map_err(|_| {
-                fail(&[format!(
-                    "MAPS_MAX_SIZE_MB must be a whole number of megabytes, got '{maps_max_mb}'."
-                )])
-            })?
-            .saturating_mul(1024 * 1024);
+        let maps_limit_mb = var_or("MAPS_MAX_TOTAL_MB", "10240");
+        let maps_limit_bytes = match maps_limit_mb.trim().parse::<u64>() {
+            Ok(mb) if mb > 0 => mb.saturating_mul(1024 * 1024),
+            _ => {
+                return Err(fail(&[format!(
+                    "MAPS_MAX_TOTAL_MB must be a whole number of megabytes above 0, got '{maps_limit_mb}'."
+                )]));
+            }
+        };
 
         Ok(Self {
             data_dir: PathBuf::from(var_or("DATA_DIR", "/data")),
@@ -483,7 +482,7 @@ impl Settings {
             extra_args,
             game_manifest: var_or("GAME_MANIFEST", ""),
             github_token: get("GITHUB_TOKEN").filter(|t| !t.is_empty()),
-            maps_max_bytes,
+            maps_limit_bytes,
             discord: discord_from_lookup(get)?,
         })
     }
@@ -610,6 +609,22 @@ mod tests {
     /// The error text of a load that must fail.
     fn refusal(vars: &[(&str, &str)]) -> String {
         load(vars).err().unwrap_or_default()
+    }
+
+    /// The maps limit is one total for all custom maps, in whole megabytes.
+    #[test]
+    fn the_maps_limit_is_a_global_total() {
+        assert_eq!(load(&[]).unwrap().maps_limit_bytes, 10_240 * 1024 * 1024);
+        assert_eq!(
+            load(&[("MAPS_MAX_TOTAL_MB", " 2048 ")])
+                .unwrap()
+                .maps_limit_bytes,
+            2048 * 1024 * 1024
+        );
+        for bad in ["0", "-5", "lots", "1.5"] {
+            let text = refusal(&[("MAPS_MAX_TOTAL_MB", bad)]);
+            assert!(text.contains("MAPS_MAX_TOTAL_MB"), "{bad}: {text}");
+        }
     }
 
     /// Flags are found as whole arguments, however they are quoted.

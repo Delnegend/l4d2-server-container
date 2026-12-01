@@ -13,6 +13,7 @@ use super::{DOWNLOAD_TITLE, Progress};
 use crate::discord::clip;
 use crate::discord::commands::screen::busy;
 use crate::maps::install::{Done, Outcome, add, add_workshop, sanitize};
+use crate::maps::installed::installed_bytes;
 use crate::maps::workshop;
 use crate::net::download::human_size;
 use crate::net::fetch::Fetcher;
@@ -32,11 +33,11 @@ async fn run_direct(
     prefix: &str,
     fetcher: &Fetcher,
     addons: &Path,
-    max: u64,
+    limit: u64,
     tx: &watch::Sender<String>,
 ) -> Vec<Outcome> {
     let name = sanitize(hint);
-    let installed = add(addons, fetcher, url, hint, max, |done, total| {
+    let installed = add(addons, fetcher, url, hint, limit, |done, total| {
         tx.send_replace(match total {
             Some(t) if t > 0 => format!(
                 "{prefix}Downloading `{name}`: {} of {} ({}%)",
@@ -73,7 +74,7 @@ async fn run_workshop(
     prefix: &str,
     fetcher: &Fetcher,
     addons: &Path,
-    max: u64,
+    limit: u64,
     tx: &watch::Sender<String>,
 ) -> Result<Vec<Outcome>, String> {
     tx.send_replace(format!(
@@ -94,7 +95,7 @@ async fn run_workshop(
     })
     .await
     .map_err(|e| format!("checking required items failed: {e:#}"))?;
-    Ok(add_workshop(addons, fetcher, items, max, |note| {
+    Ok(add_workshop(addons, fetcher, items, limit, |note| {
         tx.send_replace(format!("{prefix}{note}"));
     })
     .await)
@@ -106,7 +107,7 @@ pub(super) async fn run_plan(
     plan: Plan,
     fetcher: &Fetcher,
     addons: &Path,
-    max: u64,
+    limit: u64,
     tx: &watch::Sender<String>,
 ) -> Vec<Outcome> {
     let steps = plan
@@ -118,7 +119,7 @@ pub(super) async fn run_plan(
     if !plan.workshop.is_empty() {
         step = step.saturating_add(1);
         let prefix = step_prefix(step, steps);
-        match run_workshop(&plan.workshop, &prefix, fetcher, addons, max, tx).await {
+        match run_workshop(&plan.workshop, &prefix, fetcher, addons, limit, tx).await {
             Ok(found) => outcomes.extend(found),
             Err(why) => outcomes.push(Outcome {
                 label: "Steam Workshop".to_string(),
@@ -129,7 +130,7 @@ pub(super) async fn run_plan(
     for direct in &plan.direct {
         step = step.saturating_add(1);
         let prefix = step_prefix(step, steps);
-        outcomes.extend(run_direct(direct, &prefix, fetcher, addons, max, tx).await);
+        outcomes.extend(run_direct(direct, &prefix, fetcher, addons, limit, tx).await);
     }
     for (line, why) in plan.rejected {
         outcomes.push(Outcome {
@@ -156,8 +157,8 @@ pub(super) async fn install(
     };
     let (tx, rx) = watch::channel(String::from("Working..."));
     let addons = data.app_state.settings.addons_dir();
-    let max = data.app_state.settings.maps_max_bytes;
-    let job = run_plan(plan, fetcher, &addons, max, &tx);
+    let limit = data.app_state.settings.maps_limit_bytes;
+    let job = run_plan(plan, fetcher, &addons, limit, &tx);
     tokio::pin!(job);
     let mut tick = tokio::time::interval(Duration::from_secs(4));
     let outcomes = loop {
@@ -179,7 +180,14 @@ pub(super) async fn install(
             Err(why) => info!("Skipped {}: {why}", o.label),
         }
     }
-    (render_outcomes(&outcomes), changed_any(&outcomes))
+    let used = installed_bytes(&addons);
+    let notice = format!(
+        "{}\nMaps folder: {} of {} used.",
+        render_outcomes(&outcomes),
+        human_size(used),
+        human_size(limit)
+    );
+    (notice, changed_any(&outcomes))
 }
 
 /// Tests that need the real Steam.

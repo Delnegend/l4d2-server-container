@@ -9,7 +9,7 @@ use std::pin::Pin;
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
-use crate::net::download::{human_size, read_capped};
+use crate::net::download::read_capped;
 use crate::net::fetch::Fetcher;
 
 /// Base URL for Steam's remote storage API.
@@ -22,8 +22,6 @@ const COLLECTION: i64 = 2;
 pub const MAX_ITEMS: usize = 50;
 /// The reason shown for an item left out by [`MAX_ITEMS`].
 const TOO_MANY: &str = "too many items in one run";
-/// A run may download this many times the per-file limit in total.
-const RUN_SIZE_FACTOR: u64 = 4;
 /// Most items collections may expand to before the lookup is refused. Items
 /// past [`MAX_ITEMS`] are only looked up, then reported as skipped.
 const MAX_EXPANDED: usize = 500;
@@ -103,27 +101,12 @@ fn mark_excess(items: &mut [Item]) {
     }
 }
 
-/// Apply the caps on one run, in order: at most [`MAX_ITEMS`] items, and a
-/// total declared size of at most 4 times `max_bytes`. Items over either cap
-/// are marked as skipped with a plain reason; the rest are untouched.
-pub fn limit_run(items: &mut [Item], max_bytes: u64) {
+/// Apply the item-count cap on one run: at most [`MAX_ITEMS`] items. Items over
+/// it are marked as skipped with a plain reason; the rest are untouched. The
+/// size of a run is limited by the maps folder's total limit as each item is
+/// installed.
+pub fn limit_run(items: &mut [Item]) {
     mark_excess(items);
-    let budget = max_bytes.saturating_mul(RUN_SIZE_FACTOR);
-    let mut total: u64 = 0;
-    for item in items
-        .iter_mut()
-        .filter(|i| i.skip.is_none() && i.result == 1)
-    {
-        let next = total.saturating_add(item.file_size);
-        if next > budget {
-            item.skip = Some(format!(
-                "together the items are too big for one run (the limit is {})",
-                human_size(budget)
-            ));
-        } else {
-            total = next;
-        }
-    }
 }
 
 /// Workshop IDs in `input` (links, bare IDs, or several of them), in order,
@@ -552,7 +535,7 @@ mod tests {
         let mut items: Vec<Item> = (0..60).map(|n| item(n, 1)).collect();
         // An item Steam has no file for does not use up a place.
         items[0].result = 9;
-        limit_run(&mut items, 1 << 20);
+        limit_run(&mut items);
         let skipped: Vec<_> = items.iter().filter(|i| i.skip.is_some()).collect();
         assert_eq!(skipped.len(), 60 - MAX_ITEMS - 1);
         assert!(
@@ -561,23 +544,6 @@ mod tests {
                 .all(|i| i.skip.as_deref() == Some("too many items in one run"))
         );
         assert!(items[..=MAX_ITEMS].iter().all(|i| i.skip.is_none()));
-    }
-
-    /// The declared sizes of a run add up to at most 4 times the file limit.
-    #[test]
-    fn total_size_is_capped() {
-        let mut items: Vec<Item> = (0..4).map(|n| item(n, 150)).collect();
-        items.push(item(4, 100));
-        limit_run(&mut items, 100);
-        // 150 + 150 = 300 fits in 400; a third 150 would make 450; the 100 fits.
-        let skipped: Vec<bool> = items.iter().map(|i| i.skip.is_some()).collect();
-        assert_eq!(skipped, vec![false, false, true, true, false]);
-        assert!(
-            items[2]
-                .skip
-                .as_deref()
-                .is_some_and(|why| why.contains("too big for one run"))
-        );
     }
 
     /// A failed lookup is an error; "not a collection" is only a good answer
