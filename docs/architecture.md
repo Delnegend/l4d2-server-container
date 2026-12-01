@@ -19,7 +19,7 @@ graph TD
 | Stage | Published? | What it adds |
 |---|---|---|
 | `base` | no | 32-bit runtime libraries and the `steam` user. |
-| `daemon` | no | Compiles `l4d2d` from `daemon/`, the Rust program that is the container's main process. Only the binary is copied out. |
+| `daemon` | no | Compiles `l4d2d` from `src/`, the Rust program that is the container's main process. Only the binary is copied out. |
 | `mods` | no | Stages the 8-player mod overlay (MetaMod, SourceMod 1.12, l4dtoolz, Left 4 DHooks, 5+ plugins, No-Steam-logon bypass) at `/opt/l4d2-overlay`. |
 | `vanilla` | no | Inherits from `base`, adds `l4d2d` and the configuration template (clean 4-player server). Deployable via `--target vanilla`. |
 | `server` | **yes** | Inherits from `vanilla`, adds the staged mod overlay from `mods` and `server_custom.cfg` (published default 8-player server). |
@@ -144,7 +144,7 @@ not use `exec` anyway, so nothing changes; see
 [configuration.md](configuration.md#config-file-precedence).
 ## Runtime
 
-`l4d2d` (source in `daemon/`) is the container's main process (PID 1). It runs
+`l4d2d` (source in `src/`) is the container's main process (PID 1). It runs
 as the unprivileged `steam` user (UID 1000), which owns `/data`, and does three
 jobs:
 

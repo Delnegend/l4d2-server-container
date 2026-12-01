@@ -211,11 +211,11 @@ clean-all:
     -rm -rf "{{smoke_dir}}"
     @echo "pruned the build cache; the next build re-downloads the game"
 
-# Format, lint and unit-test the daemon (daemon/).
+# Format, lint and unit-test the daemon.
 check:
-    cd daemon && cargo fmt --check
-    cd daemon && cargo clippy --locked --all-targets -- -D warnings
-    cd daemon && cargo test --locked
+    cargo fmt --check
+    cargo clippy --locked --all-targets -- -D warnings
+    cargo test --locked
 
 # Everything CI does, before pushing.
 verify: check smoke

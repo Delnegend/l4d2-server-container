@@ -247,7 +247,7 @@ into the container image itself.
 The multi-stage build is heavily optimized for Docker layer caching:
 - The `base` stage installs 32-bit runtime libraries, `python3`, `curl`, `tar`, and `zstd`.
 - The `mods` stage downloads and stages plugins independently into `/opt/l4d2-overlay`.
-- Rebuilding after a change to `server.cfg.template` takes under a second because neither `base` nor `mods` needs to re-run.
+- Rebuilding after a change to `assets/server.cfg.template` takes under a second because neither `base` nor `mods` needs to re-run.
 
 ## Post-update checks
 

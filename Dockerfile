@@ -8,7 +8,7 @@
 #
 #   base     - lean runtime with Debian and the 32-bit runtime libs
 #   daemon   - compiles l4d2d, the Rust init that installs, supervises and
-#              exposes the server over Discord (source in daemon/)
+#              exposes the server over Discord (source in src/)
 #   mods     - stages the 8-player mod overlay independently for cache efficiency
 #   vanilla  - FROM base, adds l4d2d and configuration (vanilla 4-player server)
 #   server   - FROM vanilla, adds the mod overlay (published 8-player default server)
@@ -86,8 +86,8 @@ EXPOSE 27015/tcp 27015/udp 26901/udp
 FROM ${RUST_IMAGE} AS daemon
 
 WORKDIR /src
-COPY daemon/Cargo.toml daemon/Cargo.lock ./
-COPY daemon/src ./src
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked && \
@@ -183,7 +183,7 @@ RUN set -eux; \
     rm -rf /tmp/bnsl /tmp/bnsl.zip
 
 
-COPY l4dmultislots.cfg /opt/l4d2-overlay/left4dead2/cfg/sourcemod/l4dmultislots.cfg
+COPY assets/l4dmultislots.cfg /opt/l4d2-overlay/left4dead2/cfg/sourcemod/l4dmultislots.cfg
 
 # ===========================================================================
 # vanilla - base + l4d2d + config template (clean 4-player vanilla)
@@ -196,7 +196,7 @@ LABEL description="Left 4 Dead 2 Dedicated Server, vanilla 4-player"
 LABEL org.opencontainers.image.version="${SERVER_VERSION}"
 
 COPY --from=daemon /l4d2d /usr/local/bin/l4d2d
-COPY server.cfg.template /defaults/server.cfg.template
+COPY assets/server.cfg.template /defaults/server.cfg.template
 
 USER steam
 WORKDIR /data
@@ -217,7 +217,7 @@ LABEL org.opencontainers.image.version="${SERVER_VERSION}"
 USER root
 
 COPY --from=mods --chown=steam:steam /opt/l4d2-overlay /opt/l4d2-overlay
-COPY server_custom.cfg /defaults/server_custom.cfg
+COPY assets/server_custom.cfg /defaults/server_custom.cfg
 
 USER steam
 WORKDIR /data
