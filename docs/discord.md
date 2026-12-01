@@ -15,7 +15,9 @@ There are two ways to reach it, and both can be on at once:
 ## Setup
 
 1. Create an application at <https://discord.com/developers/applications>,
-   open **Bot**, and copy the token. No privileged intents are needed.
+   open **Bot**, and copy the token. No privileged intents are needed; see
+   [Developer Portal settings](#developer-portal-settings) for the rest of
+   that page.
 2. Pick how admins reach it (either or both):
    - **In a server:** **OAuth2 > URL Generator**, scopes `bot` and
      `applications.commands`, no extra permissions. Open the generated URL
@@ -50,6 +52,31 @@ There are two ways to reach it, and both can be on at once:
 | `DISCORD_ALLOWED_USERS` | empty | Comma-separated user IDs allowed to run commands. Empty means nobody (fails closed). |
 | `DISCORD_GUILD_ID` | empty | Give this one server its own copy of the commands, which appears immediately. Empty: the commands work in every server the bot is in, which can take a while to show up after a change. DMs work either way. |
 | `MAPS_MAX_SIZE_MB` | `4096` | Largest file the panel's **Add maps** downloads, and the most a ZIP may unpack to. |
+
+## Developer Portal settings
+
+On your application's **Bot** page. A new application's defaults already work;
+the only choice is **Public Bot**.
+
+| Setting | Set it to | Why |
+|---|---|---|
+| Presence Intent | Off | Only needed to *receive* other people's online status. The bot sets its own status line without it. |
+| Server Members Intent | Off | The bot never reads member lists. Discord sends the ID of whoever runs a command, which is all the allowed-users check needs. |
+| Message Content Intent | Off | Everything is a slash command, button or dropdown, not a chat message. |
+| Requires OAuth2 Code Grant | Off | On makes the plain invite link stop working. |
+| Bot Permissions (the checkbox grid) | All unticked | The grid only builds an invite link. Replies to slash commands need no channel permissions. |
+| Public Bot | Off if you are the only admin, otherwise On | See below. |
+
+**Public Bot.** Discord documents it as: when off, only the app owner can add
+the app to servers. When on, anyone with the invite link can add your bot to
+their own server. They still cannot control anything, because commands only
+work for the IDs in `DISCORD_ALLOWED_USERS`, but the bot would sit in servers
+that are not yours and log a refusal for every command they try. If you are the
+only admin, turn it off.
+
+Discord does not document whether turning it off also stops *other* admins from
+adding the app to their own account (the DM route). If an admin cannot, turn
+Public Bot back on: the allowed-users list still protects the commands.
 
 ## Commands
 
