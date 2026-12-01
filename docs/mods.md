@@ -146,11 +146,11 @@ workshop tooling uses. VPKs there are real files on the volume: the overlay
 only adds symlinks next to them, and a game update unpacks over the install
 without deleting anything. A new VPK is picked up on the next restart.
 
-The easiest way is the Discord bot: `/maps add` takes a Steam Workshop link,
-ID or collection (pulling in required items too), a direct link, or an
-uploaded file (a `.vpk`, or a `.zip` of them), checks it really is a VPK, and
-shows which maps it contains. `/maps list` and `/maps delete` cover the rest;
-see [discord.md](discord.md). Copying files in by hand works the same way:
+The easiest way is the Discord bot: `/maps` opens a panel with buttons. **Add maps**
+takes a Steam Workshop link, ID or collection (pulling in required items too)
+or a direct link, checks it really is a VPK, and shows which maps it
+contains; the panel also lists, deletes and restarts. See
+[discord.md](discord.md). Copying files in by hand works the same way:
 
 ```bash
 podman compose cp ./mycampaign.vpk l4d2:/data/left4dead2/addons/

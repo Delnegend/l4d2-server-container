@@ -30,6 +30,7 @@ The container's main process is `l4d2d`, a Rust program in `daemon/`:
 | `src/supervisor.rs` | Run the engine, restart it on crash or request, stop it cleanly, reap orphans |
 | `src/a2s.rs` | Server-browser queries (map, players) and the visibility self-check |
 | `src/bot.rs` | Discord slash commands and presence |
+| `src/maps_panel.rs` | The interactive `/maps` panel: screens, button and dropdown handling, the Add modal. Screens are built by pure functions, and a test checks all of them against Discord's size limits. |
 | `src/maps.rs`, `src/vpk.rs` | Custom map install/list/delete, campaign grouping, reading VPK contents (maps, addoninfo, mission files) |
 | `src/workshop.rs` | Steam Workshop lookups: IDs, collections, required items, multi-part uploads |
 | `src/fetch.rs` | HTTP that retries through an embedded [dpi-proxy](https://github.com/Delnegend/dpi-proxy) (a git dependency pinned by commit) when the direct request fails |

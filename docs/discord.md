@@ -49,7 +49,7 @@ There are two ways to reach it, and both can be on at once:
 | `DISCORD_TOKEN` | empty | Bot token. Empty turns the bot off; the game server runs either way. |
 | `DISCORD_ALLOWED_USERS` | empty | Comma-separated user IDs allowed to run commands. Empty means nobody (fails closed). |
 | `DISCORD_GUILD_ID` | empty | Give this one server its own copy of the commands, which appears immediately. Empty: the commands work in every server the bot is in, which can take a while to show up after a change. DMs work either way. |
-| `MAPS_MAX_SIZE_MB` | `4096` | Largest file `/maps add` downloads, and the most a ZIP may unpack to. |
+| `MAPS_MAX_SIZE_MB` | `4096` | Largest file the panel's **Add maps** downloads, and the most a ZIP may unpack to. |
 
 ## Commands
 
@@ -60,18 +60,54 @@ logged with their name and ID.
 |---|---|
 | `/status` | State, mode, uptime, map, player count and the list of connected players (name, score, time on server). |
 | `/restart` | Stops the server cleanly and starts it again, then reports the map once it answers. Refuses while players are connected unless you pass `force:True`. |
-| `/maps list` | Custom maps in `left4dead2/addons/`, one card per campaign: title, files and sizes, and the chapters in play order with the start map marked. Multi-part uploads are grouped into one campaign. |
-| `/maps add` | Installs maps from `source` or `file`, with live progress. Run `/restart` afterwards to load them. See below. |
-| `/maps delete` | Removes a custom map VPK (autocompletes by file name or campaign title). Run `/restart` afterwards to unload it. |
+| `/maps` | Opens the maps panel (below): browse, add and delete custom maps, and restart the server, all with buttons and a dropdown. Optionally takes a `file` to install straight away. |
 
-What `/maps add` accepts:
+### The maps panel
+
+`/maps` opens one message, visible only to you, that you navigate by clicking.
+Nothing is typed except the link you add.
+
+```text
+list --pick a campaign--> details --Delete--> "Yes, delete" / Cancel
+  |
+  +-- Add maps  --> a box asks for a link --> progress --> back to the list
+  +-- Restart server --> (asks first if players are connected) --> back to the list
+```
+
+| On screen | Does |
+|---|---|
+| Dropdown "Pick a campaign" | Opens that campaign: its files and sizes, and every chapter in play order with the start map marked. |
+| **Previous / Next** | Page through the campaigns, 6 per page. Only shown when there is more than one page. |
+| **Add maps** | Opens a box: paste a Steam Workshop link or ID (items or collections) or a direct link to a `.vpk` / `.zip`. Progress shows in the panel. |
+| **Refresh** | Rescans the folder, for files you copied in by hand. |
+| **Restart server** | Stops and starts the server. If players are connected it asks first and says how many. Turns blue after you change maps, as a reminder. |
+| **Delete** (on a campaign) | Asks "Yes, delete" or "Cancel", naming the files. Deleting removes every file of a multi-part campaign. |
+| **Back** / **Cancel** | Return to the list. |
+
+Changes to maps take effect when the server restarts, so after adding or
+deleting, press **Restart server** (or run `/restart`).
+
+Only the person who ran `/maps` can use that panel. It closes after 5 minutes
+without a click (or 14 minutes in total, since Discord stops allowing edits
+after 15) and leaves a read-only snapshot with the buttons removed. Run `/maps`
+again for a fresh one. Two panels can be open at once, but only one download or
+delete runs at a time; the other is told to try again.
+
+The **Add maps** box blocks the panel for up to 3 minutes while it is open,
+because Discord shows it in place of the buttons.
+
+To install a file from your computer, attach it to the command instead:
+`/maps file:<your.vpk>`. Discord limits upload size, so big campaigns need a
+link.
+
+What **Add maps** accepts (and `/maps file:`):
 
 | Input | Example | Result |
 |---|---|---|
 | Steam Workshop link or ID | `https://steamcommunity.com/sharedfiles/filedetails/?id=3845250632`, or `3845250632` | Saved as `<id>.vpk`. Several IDs in one go work too. |
 | Workshop collection | its link or ID | Every item in it, following collections inside collections (5 levels deep). |
 | Direct link | `https://example.org/campaign.zip` | A `.vpk`, or a `.zip` of VPKs. Kept under its own file name. |
-| Uploaded `file` | a `.vpk` or `.zip` | Same as a direct link. Discord limits upload size, so big campaigns need `source`. |
+| Uploaded `file` (`/maps file:`) | a `.vpk` or `.zip` | Same as a direct link. |
 
 For Workshop items it also installs:
 
@@ -87,7 +123,7 @@ fails, it is retried through a built-in copy of
 [dpi-proxy](https://github.com/Delnegend/dpi-proxy), which gets past ISPs that
 block Steam by inspecting traffic. Nothing to configure. When it kicks in,
 the log shows `[Fetch] Direct request failed (...); retrying through
-dpi-proxy.` For a short time while a map command runs, it listens on
+dpi-proxy.` For a short time while a map download runs, it listens on
 127.0.0.1 only.
 
 Other notes:
@@ -99,9 +135,9 @@ Other notes:
   delete it first.
 - Only regular `.vpk` files directly in `addons/` count as custom maps. The
   image's mod files are symlinks and never show up or get deleted.
-- Workshop titles in `/maps list` come from Steam for files named after a
-  Workshop ID. If Steam does not answer within 10 seconds, the list shows
-  without them.
+- Workshop titles in the panel come from Steam for files named after a
+  Workshop ID, fetched once per panel. If Steam does not answer within 10
+  seconds, the list shows without them.
 
 ## Presence
 

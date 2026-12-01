@@ -29,7 +29,7 @@ Copy `.env.example` to `.env` and edit it. Compose passes each of these through.
 | `DISCORD_TOKEN` | `""` | Bot token for the Discord control bot. Empty turns the bot off. See [discord.md](discord.md). |
 | `DISCORD_ALLOWED_USERS` | `""` | Comma-separated Discord user IDs allowed to use the bot. Empty means nobody. |
 | `DISCORD_GUILD_ID` | `""` | Discord server ID that gets its own instant copy of the slash commands. Empty: they work in every server the bot is in. DMs with the bot work either way. |
-| `MAPS_MAX_SIZE_MB` | `4096` | Largest file `/maps add` will download, and the most a ZIP may unpack to. |
+| `MAPS_MAX_SIZE_MB` | `4096` | Largest file the Discord maps panel will download, and the most a ZIP may unpack to. |
 
 ### Admin users
 
@@ -108,8 +108,8 @@ command line, unlike in a config file, where it stays quiet.
 | Campaign rotation | `data/left4dead2/mapcycle.txt` | real file |
 
 All of it is real files on the volume, dropped-in content sitting beside the
-stock content rather than replacing it. The Discord bot's `/maps add`,
-`/maps list` and `/maps delete` manage the VPKs in `addons/` for you; see
+stock content rather than replacing it. The Discord bot's `/maps` panel
+lists, adds and deletes the VPKs in `addons/` for you; see
 [discord.md](discord.md). New or deleted VPKs take effect on the next restart.
 
 ## SourceMod and MetaMod
