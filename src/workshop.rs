@@ -11,20 +11,27 @@ use serde_json::Value;
 
 use crate::fetch::Fetcher;
 
+/// Base URL for Steam's remote storage API.
 const API: &str = "https://api.steampowered.com/ISteamRemoteStorage";
 /// How deep collections inside collections are followed.
 const MAX_DEPTH: usize = 5;
 /// Steam's file type for a collection.
 const COLLECTION: i64 = 2;
 
+/// Metadata returned by Steam for a workshop item.
 #[derive(Clone, Debug)]
 pub struct Item {
+    /// Published file identifier.
     pub id: String,
     /// Steam's result code; 1 means OK.
     pub result: i64,
+    /// Display title supplied by Steam.
     pub title: String,
+    /// Download URL, when available.
     pub file_url: Option<String>,
+    /// Download size in bytes.
     pub file_size: u64,
+    /// Combined short and full descriptions.
     description: String,
 }
 
@@ -45,9 +52,8 @@ pub fn extract_ids(input: &str) -> Vec<String> {
 
 /// Workshop IDs linked from `text` (steamcommunity.com item URLs).
 fn linked_ids(text: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for (start, _) in text.match_indices("steamcommunity.com/") {
-        let rest = &text[start + "steamcommunity.com/".len()..];
+    let mut out = Vec::new();
+    for rest in text.split("steamcommunity.com/").skip(1) {
         let Some(rest) = ["sharedfiles/filedetails/?id=", "workshop/filedetails/?id="]
             .iter()
             .find_map(|p| rest.strip_prefix(p))
@@ -69,29 +75,32 @@ fn linked_ids(text: &str) -> Vec<String> {
 /// The inside of `<div id="RequiredItems">` on an item's community page.
 fn required_section(html: &str) -> Option<&str> {
     let id_at = html.find("id=\"RequiredItems\"")?;
-    let tag_start = html[..id_at].rfind('<')?;
-    if !html[tag_start..].starts_with("<div") {
+    let tag_start = html.get(..id_at)?.rfind('<')?;
+    if !html.get(tag_start..)?.starts_with("<div") {
         return None;
     }
-    let body_start = id_at + html[id_at..].find('>')? + 1;
+    let after_id = html.get(id_at..)?;
+    let body_start = id_at.checked_add(after_id.find('>')?)?.checked_add(1)?;
     let mut depth = 1usize;
     let mut pos = body_start;
     loop {
-        let open = html[pos..].find("<div").map(|i| pos + i);
-        let close = html[pos..].find("</div").map(|i| pos + i);
+        let rest = html.get(pos..)?;
+        let open = rest.find("<div");
+        let close = rest.find("</div");
         match (open, close) {
             (Some(o), Some(c)) if o < c => {
-                depth += 1;
-                pos = o + 4;
+                depth = depth.checked_add(1)?;
+                pos = pos.checked_add(o)?.checked_add(4)?;
             }
             (_, Some(c)) => {
-                depth -= 1;
+                depth = depth.checked_sub(1)?;
+                let end = pos.checked_add(c)?;
                 if depth == 0 {
-                    return Some(&html[body_start..c]);
+                    return html.get(body_start..end);
                 }
-                pos = c + 5;
+                pos = end.checked_add(5)?;
             }
-            _ => return Some(&html[body_start..]),
+            _ => return html.get(body_start..),
         }
     }
 }
@@ -99,26 +108,17 @@ fn required_section(html: &str) -> Option<&str> {
 /// Titles like "Campaign (Part 2/3)".
 fn is_multipart(title: &str) -> bool {
     let lower = title.to_lowercase();
-    let b = lower.as_bytes();
-    let skip_ws = |mut i: usize| {
-        while i < b.len() && b[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        i
-    };
-    let digits = |mut i: usize| {
-        let start = i;
-        while i < b.len() && b[i].is_ascii_digit() {
-            i += 1;
-        }
-        (i > start).then_some(i)
-    };
-    lower.match_indices("part").any(|(at, _)| {
-        let Some(i) = digits(skip_ws(at + 4)) else {
+    lower.split("part").skip(1).any(|rest| {
+        let rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
             return false;
-        };
-        let i = skip_ws(i);
-        i < b.len() && b[i] == b'/' && digits(skip_ws(i + 1)).is_some()
+        }
+        rest.get(digits..)
+            .map(|s| s.trim_start_matches(|c: char| c.is_ascii_whitespace()))
+            .and_then(|s| s.strip_prefix('/'))
+            .map(|s| s.trim_start_matches(|c: char| c.is_ascii_whitespace()))
+            .is_some_and(|s| s.bytes().next().is_some_and(|b| b.is_ascii_digit()))
     })
 }
 
@@ -130,6 +130,7 @@ pub fn is_preview_url(url: &str) -> bool {
         .is_some_and(|host| host.contains("images.steamusercontent.com"))
 }
 
+/// Read a JSON string or number as text, defaulting to an empty string.
 fn text(v: &Value, key: &str) -> String {
     match &v[key] {
         Value::String(s) => s.clone(),
@@ -138,6 +139,7 @@ fn text(v: &Value, key: &str) -> String {
     }
 }
 
+/// Read a JSON number or numeric string, defaulting to zero.
 fn number(v: &Value, key: &str) -> i64 {
     match &v[key] {
         Value::Number(n) => n.as_i64().unwrap_or(0),
@@ -146,6 +148,7 @@ fn number(v: &Value, key: &str) -> i64 {
     }
 }
 
+/// Submit a form to the Steam API and decode its JSON response.
 async fn post(fetcher: &Fetcher, method: &str, form: Vec<(String, String)>) -> Result<Value> {
     let url = format!("{API}/{method}/v1/");
     let resp = fetcher
@@ -164,9 +167,10 @@ async fn collection_children(fetcher: &Fetcher, id: &str) -> Vec<(String, i64)> 
     let Ok(payload) = post(fetcher, "GetCollectionDetails", form).await else {
         return Vec::new();
     };
-    payload["response"]["collectiondetails"][0]["children"]
-        .as_array()
-        .map(|children| {
+    payload
+        .pointer("/response/collectiondetails/0/children")
+        .and_then(Value::as_array)
+        .map_or_default(|children| {
             children
                 .iter()
                 .filter_map(|c| {
@@ -175,7 +179,6 @@ async fn collection_children(fetcher: &Fetcher, id: &str) -> Vec<(String, i64)> 
                 })
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 /// Replace collections with their items, following nested collections.
@@ -184,6 +187,7 @@ pub async fn expand(fetcher: &Fetcher, ids: &[String]) -> Vec<String> {
     expand_inner(fetcher, ids.to_vec(), 0, &mut seen).await
 }
 
+/// Recursively expand collections while avoiding already-seen identifiers.
 fn expand_inner<'a>(
     fetcher: &'a Fetcher,
     ids: Vec<String>,
@@ -199,12 +203,13 @@ fn expand_inner<'a>(
                 continue;
             }
             for (child, kind) in children {
-                if seen.contains(&child) {
+                if !seen.insert(child.clone()) {
                     continue;
                 }
-                seen.insert(child.clone());
                 if kind == COLLECTION && depth < MAX_DEPTH {
-                    out.extend(expand_inner(fetcher, vec![child], depth + 1, seen).await);
+                    out.extend(
+                        expand_inner(fetcher, vec![child], depth.saturating_add(1), seen).await,
+                    );
                 } else {
                     out.push(child);
                 }
@@ -215,6 +220,9 @@ fn expand_inner<'a>(
 }
 
 /// Metadata for workshop items.
+///
+/// # Errors
+/// Returns an error if the request fails or Steam omits item details.
 pub async fn details(fetcher: &Fetcher, ids: &[String]) -> Result<Vec<Item>> {
     if ids.is_empty() {
         return Ok(Vec::new());
@@ -224,8 +232,9 @@ pub async fn details(fetcher: &Fetcher, ids: &[String]) -> Result<Vec<Item>> {
         form.push((format!("publishedfileids[{i}]"), id.clone()));
     }
     let payload = post(fetcher, "GetPublishedFileDetails", form).await?;
-    let items = payload["response"]["publishedfiledetails"]
-        .as_array()
+    let items = payload
+        .pointer("/response/publishedfiledetails")
+        .and_then(Value::as_array)
         .context("Steam returned no item details")?;
     Ok(items
         .iter()
@@ -254,16 +263,19 @@ pub async fn details(fetcher: &Fetcher, ids: &[String]) -> Result<Vec<Item>> {
 
 /// Add every item's required items (from its community page) and, for
 /// "Part N/M" uploads, the other parts linked from its description.
+///
+/// # Errors
+/// Returns an error if a workshop page or item lookup fails, or if Steam omits
+/// details for a required item.
 pub async fn with_required(
     fetcher: &Fetcher,
     mut items: Vec<Item>,
     mut note: impl FnMut(String),
 ) -> Result<Vec<Item>> {
     let mut seen: HashSet<String> = items.iter().map(|i| i.id.clone()).collect();
-    let mut index = 0;
-    while index < items.len() {
-        let item = items[index].clone();
-        index += 1;
+    let mut index: usize = 0;
+    while let Some(item) = items.get(index).cloned() {
+        index = index.saturating_add(1);
         if item.result != 1 {
             // Removed or private: there is no page to read, and the item is
             // reported as skipped later.
@@ -280,7 +292,7 @@ pub async fn with_required(
             .with_context(|| format!("could not open the Workshop page of {}", item.id))?
             .text()
             .await?;
-        let mut linked = required_section(&page).map(linked_ids).unwrap_or_default();
+        let mut linked = required_section(&page).map_or_default(linked_ids);
         if is_multipart(&item.title) {
             for id in linked_ids(&item.description) {
                 if !linked.contains(&id) {
@@ -307,10 +319,12 @@ pub async fn with_required(
     Ok(items)
 }
 
+/// Unit tests for parsing workshop metadata.
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Extract IDs without duplicates or partial numeric tokens.
     #[test]
     fn ids_from_links_and_lists() {
         assert_eq!(
@@ -323,17 +337,19 @@ mod tests {
         );
     }
 
+    /// Limit linked required items to the corresponding HTML panel.
     #[test]
     fn required_items_panel_only() {
         let html = r#"<a href="https://steamcommunity.com/sharedfiles/filedetails/?id=11111111">x</a>
             <div class="x" id="RequiredItems"><div><a href="https://steamcommunity.com/workshop/filedetails/?id=22222222">a</a></div>
             <a href="https://steamcommunity.com/sharedfiles/filedetails/?id=33333333">b</a></div>
             <a href="https://steamcommunity.com/sharedfiles/filedetails/?id=44444444">after</a>"#;
-        let section = required_section(html).unwrap();
+        let section = required_section(html).unwrap_or_default();
         assert_eq!(linked_ids(section), vec!["22222222", "33333333"]);
         assert!(required_section("<p>none</p>").is_none());
     }
 
+    /// Recognize multipart campaign titles.
     #[test]
     fn multipart_titles() {
         assert!(is_multipart("Big Campaign (Part 2/3)"));
@@ -342,6 +358,7 @@ mod tests {
         assert!(!is_multipart("Department 2"));
     }
 
+    /// Distinguish preview image URLs from downloadable files.
     #[test]
     fn preview_hosts() {
         assert!(is_preview_url(
@@ -358,20 +375,21 @@ mod tests {
 mod live {
     use super::*;
 
+    /// Look up a workshop item using the real Steam service.
     #[tokio::test]
-    #[ignore]
-    async fn live_workshop_lookup() {
-        let f = Fetcher::new();
-        let input = std::env::var("WORKSHOP").expect("set WORKSHOP to a Workshop link or ID");
+    #[ignore = "talks to the real Steam; set WORKSHOP"]
+    async fn live_workshop_lookup() -> Result<()> {
+        let f = Fetcher::new()?;
+        let input = std::env::var("WORKSHOP").context("set WORKSHOP to a Workshop link or ID")?;
         let ids = expand(&f, &extract_ids(&input)).await;
-        let items = details(&f, &ids).await.unwrap();
+        let items = details(&f, &ids).await?;
         for i in &items {
             println!(
                 "before required: {} result {} title {:?}",
                 i.id, i.result, i.title
             );
         }
-        let items = with_required(&f, items, |n| println!("{n}")).await.unwrap();
+        let items = with_required(&f, items, |n| println!("{n}")).await?;
         for i in &items {
             println!(
                 "{} | {} | result {} | {} bytes | url: {}",
@@ -382,21 +400,20 @@ mod live {
                 i.file_url.is_some()
             );
         }
-        assert!(!items.is_empty());
+        anyhow::ensure!(!items.is_empty(), "workshop lookup returned no items");
+        Ok(())
     }
 
     /// Downloads for real into a temp dir: `WORKSHOP=<id> cargo test live_install -- --ignored --nocapture`.
     #[tokio::test]
-    #[ignore]
-    async fn live_install() {
-        let f = Fetcher::new();
-        let input = std::env::var("WORKSHOP").expect("set WORKSHOP");
+    #[ignore = "downloads from the real Steam; set WORKSHOP"]
+    async fn live_install() -> Result<()> {
+        let f = Fetcher::new()?;
+        let input = std::env::var("WORKSHOP").context("set WORKSHOP")?;
         let ids = expand(&f, &extract_ids(&input)).await;
-        let items = with_required(&f, details(&f, &ids).await.unwrap(), |n| println!("{n}"))
-            .await
-            .unwrap();
+        let items = with_required(&f, details(&f, &ids).await?, |n| println!("{n}")).await?;
         let dir = std::env::temp_dir().join(format!("l4d2d-live-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir)?;
         let mut last = String::new();
         let outcomes = crate::maps::add_workshop(&dir, &f, items, 1 << 30, |s| last = s).await;
         println!("last progress: {last}");
@@ -413,7 +430,7 @@ mod live {
                 })
             );
         }
-        let listed = crate::maps::list(&dir).unwrap();
+        let listed = crate::maps::list(&dir)?;
         let ids = crate::maps::workshop_ids(&listed);
         for c in crate::maps::group(listed, &std::collections::HashMap::new()) {
             println!(
@@ -424,20 +441,26 @@ mod live {
             );
         }
         println!("workshop ids on disk: {ids:?}");
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
     }
 
+    /// Verify that a Steam API request succeeds through the DPI proxy.
     #[tokio::test]
-    #[ignore]
-    async fn live_request_through_dpi_proxy() {
-        let f = Fetcher::new();
-        let client = f.proxied_for_test().await.unwrap();
+    #[ignore = "talks to the real Steam through dpi-proxy"]
+    async fn live_request_through_dpi_proxy() -> Result<()> {
+        let f = Fetcher::new()?;
+        let client = f.proxied_for_test().await?;
         let resp = client
             .get("https://api.steampowered.com/ISteamWebAPIUtil/GetServerInfo/v1/")
             .send()
-            .await
-            .unwrap();
+            .await?;
         println!("through dpi-proxy: HTTP {}", resp.status());
-        assert!(resp.status().is_success());
+        anyhow::ensure!(
+            resp.status().is_success(),
+            "request failed: {}",
+            resp.status()
+        );
+        Ok(())
     }
 }

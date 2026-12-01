@@ -10,27 +10,31 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use dpi_proxy::{BypassConfig, Proxy};
 use tokio::sync::OnceCell;
+use tracing::info;
 
 use crate::download::{self, TooLarge};
-use crate::info;
 
-const TAG: &str = "Fetch";
-
+/// Builds the same request for either HTTP client.
 type Build<'a> = &'a (dyn Fn(&reqwest::Client) -> reqwest::RequestBuilder + Send + Sync);
 
+/// HTTP client with an on-demand local proxy fallback.
 pub struct Fetcher {
+    /// Client used for the first attempt.
     direct: reqwest::Client,
+    /// Lazily initialized proxy and its client.
     proxied: OnceCell<(Proxy, reqwest::Client)>,
 }
 
 impl Fetcher {
-    pub fn new() -> Fetcher {
-        Fetcher {
-            direct: download::client(),
+    /// Create a fetcher with the shared HTTP settings.
+    pub fn new() -> Result<Self> {
+        Ok(Self {
+            direct: download::client()?,
             proxied: OnceCell::new(),
-        }
+        })
     }
 
+    /// Start the proxy if necessary and return its HTTP client.
     async fn proxied(&self) -> Result<&reqwest::Client> {
         let (_, client) = self
             .proxied
@@ -39,7 +43,7 @@ impl Fetcher {
                 let client = download::builder()
                     .proxy(reqwest::Proxy::all(proxy.url())?)
                     .build()?;
-                info!(TAG, "Started dpi-proxy on {}.", proxy.local_addr());
+                info!("Started dpi-proxy on {}.", proxy.local_addr());
                 anyhow::Ok((proxy, client))
             })
             .await
@@ -57,10 +61,7 @@ impl Fetcher {
             },
             Err(e) => e,
         };
-        info!(
-            TAG,
-            "Direct request failed ({direct}); retrying through dpi-proxy."
-        );
+        info!("Direct request failed ({direct}); retrying through dpi-proxy.");
         let client = self.proxied().await?;
         let resp = build(client)
             .send()
@@ -85,10 +86,7 @@ impl Fetcher {
                 Err(e) if e.is::<TooLarge>() => return Err(e),
                 Err(e) => e,
             };
-        info!(
-            TAG,
-            "Direct download failed ({direct:#}); retrying through dpi-proxy."
-        );
+        info!("Direct download failed ({direct:#}); retrying through dpi-proxy.");
         let client = self.proxied().await?;
         download::to_file(build(client), dest, max_bytes, &mut progress)
             .await

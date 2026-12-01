@@ -3,6 +3,7 @@
 //! A straight port of what entrypoint.py used to do.
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{BufReader, Read};
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -12,16 +13,17 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use tracing::{info, warn};
 
 use crate::config::{self, Mode, Settings};
 use crate::download::{self, human_size};
-use crate::info;
 use crate::log::fail;
 use crate::state::{AppState, Phase};
 
-const TAG: &str = "Bootstrap";
+/// Repository hosting packaged vanilla server releases.
 const RELEASE_REPO: &str = "Delnegend/l4d2-server-container";
 
+/// Overlay files used only by the eight-player mode.
 const EIGHT_PLAYER_FILES: &[&str] = &[
     "l4dtoolz.so",
     "l4dtoolz.vdf",
@@ -32,36 +34,36 @@ const EIGHT_PLAYER_FILES: &[&str] = &[
     "l4dmultislots.phrases.txt",
 ];
 
-/// Unlinked from both modded modes when BLOCK_NO_STEAM_LOGON is off; vanilla
+/// Unlinked from both modded modes when `BLOCK_NO_STEAM_LOGON` is off; vanilla
 /// mode unlinks the whole overlay anyway.
 const BLOCK_LOGON_FILES: &[&str] = &[
     "l4d2_block_no_steam_logon.smx",
     "l4d2_block_no_steam_logon.txt",
 ];
 
-pub async fn run(app_state: &AppState) {
+/// Install server files and prepare the game configuration before startup.
+pub async fn run(app_state: &AppState) -> Result<(), String> {
     let s = &app_state.settings;
-    println!("==================================================");
-    println!(" Left 4 Dead 2 Linux Dedicated Server            ");
-    println!("==================================================");
+    info!(
+        "Left 4 Dead 2 Linux Dedicated Server (l4d2d {})",
+        env!("CARGO_PKG_VERSION")
+    );
 
-    ensure_server_files(app_state).await;
+    ensure_server_files(app_state).await?;
     if !s.game_manifest.is_empty() {
-        info!(TAG, "Game manifest: {}.", s.game_manifest);
+        info!("Game manifest: {}.", s.game_manifest);
     }
 
     let game_dir = setup_game_files(&s.data_dir)
-        .unwrap_or_else(|e| fail(&[format!("Could not prepare {}: {e:#}", s.data_dir.display())]));
-    if let Err(e) = setup_mods(s, &game_dir) {
-        fail(&[format!("Could not link the mod overlay: {e:#}")]);
-    }
+        .map_err(|e| fail(&[format!("Could not prepare {}: {e:#}", s.data_dir.display())]))?;
+    setup_mods(s, &game_dir)
+        .map_err(|e| fail(&[format!("Could not link the mod overlay: {e:#}")]))?;
 
     let srcds_run = s.data_dir.join("srcds_run");
-    let executable = fs::metadata(&srcds_run)
-        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false);
+    let executable =
+        fs::metadata(&srcds_run).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
     if !executable {
-        fail(&[
+        return Err(fail(&[
             format!("{} is missing or not executable.", srcds_run.display()),
             String::new(),
             format!(
@@ -69,31 +71,38 @@ pub async fn run(app_state: &AppState) {
                 s.data_dir.display()
             ),
             "shadows the image install.".into(),
-        ]);
+        ]));
     }
-    if let Err(e) = setup_config(s, &game_dir) {
-        fail(&[format!("Could not write server.cfg: {e:#}")]);
-    }
+    setup_config(s, &game_dir)?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
 // Server files
 // ---------------------------------------------------------------------------
 
+/// GitHub release metadata needed to install a server.
 #[derive(Deserialize)]
 struct Release {
+    /// Release version tag.
     tag_name: String,
+    /// Downloadable release assets.
     #[serde(default)]
     assets: Vec<Asset>,
 }
 
+/// Downloadable GitHub release asset.
 #[derive(Deserialize, Clone)]
 struct Asset {
+    /// Asset filename.
     name: String,
+    /// Published size, when available.
     size: Option<u64>,
+    /// Direct download URL.
     browser_download_url: String,
 }
 
+/// Determine the installed vanilla version from its marker or Steam metadata.
 fn installed_tag(data_dir: &Path) -> String {
     if let Ok(tag) = fs::read_to_string(data_dir.join(".vanilla_version")) {
         let tag = tag.trim();
@@ -112,6 +121,7 @@ fn installed_tag(data_dir: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// Fetch the newest vanilla release from GitHub.
 async fn fetch_latest_release(s: &Settings, client: &reqwest::Client) -> Result<Option<Release>> {
     let url = format!("https://api.github.com/repos/{RELEASE_REPO}/releases?per_page=10");
     let mut req = client
@@ -127,18 +137,17 @@ async fn fetch_latest_release(s: &Settings, client: &reqwest::Client) -> Result<
         .find(|r| r.tag_name.starts_with("vanilla-")))
 }
 
-async fn ensure_server_files(app_state: &AppState) {
+/// Install or update server files, retaining an existing install if offline.
+async fn ensure_server_files(app_state: &AppState) -> Result<(), String> {
     let s = &app_state.settings;
     let data_dir = &s.data_dir;
     let installed = installed_tag(data_dir);
     let has_installed =
         data_dir.join("srcds_run").is_file() && data_dir.join("left4dead2").is_dir();
-    let client = download::client();
+    let client = download::client()
+        .map_err(|e| fail(&[format!("Could not create download client: {e:#}")]))?;
 
-    info!(
-        TAG,
-        "Checking for Left 4 Dead 2 server updates from {RELEASE_REPO}..."
-    );
+    info!("Checking for Left 4 Dead 2 server updates from {RELEASE_REPO}...");
     let release = match fetch_latest_release(s, &client).await {
         Ok(r) => r,
         Err(e) if has_installed => {
@@ -147,48 +156,45 @@ async fn ensure_server_files(app_state: &AppState) {
             } else {
                 &installed
             };
-            info!(
-                TAG,
-                "WARNING: Could not check for updates ({e:#}). Continuing with installed version ({shown})."
+            warn!(
+                "Could not check for updates ({e:#}). Continuing with installed version ({shown})."
             );
-            return;
+            return Ok(());
         }
-        Err(e) => fail(&[
-            format!("Failed to check releases on {RELEASE_REPO}: {e:#}"),
-            String::new(),
-            format!(
-                "No server install found in {} and GitHub could not be reached.",
-                data_dir.display()
-            ),
-        ]),
+        Err(e) => {
+            return Err(fail(&[
+                format!("Failed to check releases on {RELEASE_REPO}: {e:#}"),
+                String::new(),
+                format!(
+                    "No server install found in {} and GitHub could not be reached.",
+                    data_dir.display()
+                ),
+            ]));
+        }
     };
 
     let Some(release) = release else {
         if has_installed {
-            info!(
-                TAG,
-                "No vanilla release found on {RELEASE_REPO}. Continuing with installed version."
-            );
-            return;
+            info!("No vanilla release found on {RELEASE_REPO}. Continuing with installed version.");
+            return Ok(());
         }
-        fail(&[
+        return Err(fail(&[
             format!(
                 "No server install found in {}, and no 'vanilla-*' releases exist on {RELEASE_REPO}.",
                 data_dir.display()
             ),
             String::new(),
             "Run the Upstream Vanilla Release workflow on GitHub to package and publish the server files.".into(),
-        ]);
+        ]));
     };
 
     let target = release.tag_name.clone();
     if has_installed && installed == target {
         info!(
-            TAG,
             "Server files in {} are up to date ({target}).",
             data_dir.display()
         );
-        return;
+        return Ok(());
     }
     if has_installed {
         let from = if installed.is_empty() {
@@ -197,13 +203,11 @@ async fn ensure_server_files(app_state: &AppState) {
             &installed
         };
         info!(
-            TAG,
             "Updating server files in {}: {from} -> {target}...",
             data_dir.display()
         );
     } else {
         info!(
-            TAG,
             "Installing vanilla server ({target}) into {}...",
             data_dir.display()
         );
@@ -213,11 +217,15 @@ async fn ensure_server_files(app_state: &AppState) {
     let result = install_release(app_state, &client, &release, &download_dir).await;
     let _ = fs::remove_dir_all(&download_dir);
     match result {
-        Ok(()) => info!(TAG, "Server files ready ({target})."),
-        Err(e) => fail(&[format!("Installing {target} failed: {e:#}")]),
+        Ok(()) => {
+            info!("Server files ready ({target}).");
+            Ok(())
+        }
+        Err(e) => Err(fail(&[format!("Installing {target} failed: {e:#}")])),
     }
 }
 
+/// Download, verify and unpack the assets of a release.
 async fn install_release(
     app_state: &AppState,
     client: &reqwest::Client,
@@ -244,7 +252,7 @@ async fn install_release(
     let total_parts = assets.iter().filter(|a| a.name != "sha256sums.txt").count();
     fs::create_dir_all(download_dir)?;
 
-    let mut part = 1;
+    let mut part: usize = 1;
     for asset in &assets {
         let dest = download_dir.join(&asset.name);
         let is_sums = asset.name == "sha256sums.txt";
@@ -253,22 +261,21 @@ async fn install_release(
             && meta.len() == size
         {
             if !is_sums {
-                part += 1;
+                part = part.saturating_add(1);
             }
             continue;
         }
         let label = if is_sums {
-            info!(TAG, "Downloading checksums (sha256sums.txt)...");
+            info!("Downloading checksums (sha256sums.txt)...");
             "checksums".to_string()
         } else {
             info!(
-                TAG,
                 "Downloading part {part}/{total_parts}: {} ({})...",
                 asset.name,
                 human_size(asset.size.unwrap_or(0))
             );
             let l = format!("part {part}/{total_parts}");
-            part += 1;
+            part = part.saturating_add(1);
             l
         };
         download_with_retry(app_state, client, asset, &dest, &label).await?;
@@ -290,6 +297,7 @@ async fn install_release(
     Ok(())
 }
 
+/// Download one release asset with retries and progress reporting.
 async fn download_with_retry(
     app_state: &AppState,
     client: &reqwest::Client,
@@ -303,7 +311,7 @@ async fn download_with_retry(
         if attempt > 0 {
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
-        let mut last_pct: i64 = -1;
+        let mut last_pct = None;
         let mut last_log = Instant::now();
         let result = download::to_file(
             client.get(&asset.browser_download_url),
@@ -311,14 +319,16 @@ async fn download_with_retry(
             None,
             |done, _| {
                 let Some(total) = total else { return };
-                let pct = (done * 100 / total) as i64;
-                if (pct != last_pct && pct % 10 == 0)
+                let pct = u128::from(done)
+                    .saturating_mul(100)
+                    .checked_div(u128::from(total))
+                    .unwrap_or_default();
+                if (Some(pct) != last_pct && pct % 10 == 0)
                     || last_log.elapsed() >= Duration::from_secs(3)
                 {
-                    last_pct = pct;
+                    last_pct = Some(pct);
                     last_log = Instant::now();
                     info!(
-                        TAG,
                         "  [{}] {pct:3}% ({}/{})",
                         bar(done, total),
                         mb(done),
@@ -332,10 +342,9 @@ async fn download_with_retry(
         match result {
             Ok(_) => {
                 if let Some(total) = total
-                    && last_pct != 100
+                    && last_pct != Some(100)
                 {
                     info!(
-                        TAG,
                         "  [{}] 100% ({}/{})",
                         bar(total, total),
                         mb(total),
@@ -347,18 +356,38 @@ async fn download_with_retry(
             Err(e) => last_err = Some(e),
         }
     }
-    Err(last_err.unwrap()).with_context(|| format!("failed to download {}", asset.name))
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("download failed without an error")))
+        .with_context(|| format!("failed to download {}", asset.name))
 }
 
+/// Render a fixed-width download progress bar.
 fn bar(done: u64, total: u64) -> String {
-    let filled = (25 * done / total.max(1)).min(25) as usize;
-    format!("{}{}", "=".repeat(filled), "-".repeat(25 - filled))
+    let filled = usize::try_from(
+        u128::from(done)
+            .saturating_mul(25)
+            .checked_div(u128::from(total.max(1)))
+            .unwrap_or_default()
+            .min(25),
+    )
+    .unwrap_or(25);
+    format!(
+        "{}{}",
+        "=".repeat(filled),
+        "-".repeat(25_usize.saturating_sub(filled))
+    )
 }
 
+/// Format a byte count in mebibytes for progress output.
 fn mb(bytes: u64) -> String {
-    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    let whole = bytes / 1_048_576;
+    let tenth = (bytes % 1_048_576)
+        .saturating_mul(10)
+        .saturating_add(524_288)
+        / 1_048_576;
+    format!("{}.{:01} MB", whole.saturating_add(tenth / 10), tenth % 10)
 }
 
+/// Verify downloaded files listed in the optional checksum manifest.
 fn verify_checksums(download_dir: &Path) -> Result<()> {
     let Ok(sums) = fs::read_to_string(download_dir.join("sha256sums.txt")) else {
         return Ok(());
@@ -373,8 +402,7 @@ fn verify_checksums(download_dir: &Path) -> Result<()> {
         };
         let name = Path::new(name.trim_start_matches('*'))
             .file_name()
-            .map(PathBuf::from)
-            .unwrap_or_default();
+            .map_or_default(PathBuf::from);
         let path = download_dir.join(&name);
         if !path.is_file() {
             continue;
@@ -387,13 +415,12 @@ fn verify_checksums(download_dir: &Path) -> Result<()> {
             if n == 0 {
                 break;
             }
-            hasher.update(&buf[..n]);
+            hasher.update(buf.get(..n).unwrap_or_default());
         }
-        let actual: String = hasher
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let actual = hasher.finalize().iter().fold(String::new(), |mut hex, b| {
+            let _ = write!(hex, "{b:02x}");
+            hex
+        });
         if !actual.eq_ignore_ascii_case(expected) {
             bail!(
                 "checksum mismatch for {}!\nExpected: {expected}\nActual:   {actual}",
@@ -404,6 +431,7 @@ fn verify_checksums(download_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Extract a single or multipart server archive into the data directory.
 fn extract(download_dir: &Path, data_dir: &Path) -> Result<()> {
     let mut parts: Vec<PathBuf> = Vec::new();
     let mut single: Vec<PathBuf> = Vec::new();
@@ -425,7 +453,6 @@ fn extract(download_dir: &Path, data_dir: &Path) -> Result<()> {
 
     let reader: Box<dyn Read> = if !parts.is_empty() {
         info!(
-            TAG,
             "Extracting multi-part zstd archive into {}...",
             data_dir.display()
         );
@@ -437,7 +464,6 @@ fn extract(download_dir: &Path, data_dir: &Path) -> Result<()> {
         chained
     } else if let Some(archive) = single.first() {
         info!(
-            TAG,
             "Extracting {} into {}...",
             archive.file_name().unwrap_or_default().to_string_lossy(),
             data_dir.display()
@@ -465,6 +491,7 @@ fn extract(download_dir: &Path, data_dir: &Path) -> Result<()> {
 // Game directory, mods, admins, server.cfg
 // ---------------------------------------------------------------------------
 
+/// Create game directories and link the Steam client library.
 fn setup_game_files(data_dir: &Path) -> Result<PathBuf> {
     let game_dir = data_dir.join("left4dead2");
     for name in ["cfg", "addons", "maps", "scripts"] {
@@ -544,15 +571,13 @@ fn link_overlay_tree(src: &Path, dst: &Path, exclude: &HashSet<&str>) -> Result<
     Ok(())
 }
 
+/// Configure overlay links and administrators for the selected mode.
 fn setup_mods(s: &Settings, game_dir: &Path) -> Result<()> {
     let addons = game_dir.join("addons");
     let overlay_addons = s.overlay_dir.join("left4dead2/addons");
 
     if s.mode == Mode::Vanilla {
-        info!(
-            TAG,
-            "SERVER_MODE is 'vanilla': running pure 4-player server without mods."
-        );
+        info!("SERVER_MODE is 'vanilla': running pure 4-player server without mods.");
         if addons.is_dir() {
             unlink_overlay_links(&addons, &s.overlay_dir, None)?;
         }
@@ -560,14 +585,10 @@ fn setup_mods(s: &Settings, game_dir: &Path) -> Result<()> {
     }
     if s.mode == Mode::SourceMod {
         info!(
-            TAG,
             "SERVER_MODE is 'sourcemod': running 4-player server with SourceMod and admin tools."
         );
     } else {
-        info!(
-            TAG,
-            "SERVER_MODE is '8players': running 8-player server with full mod stack."
-        );
+        info!("SERVER_MODE is '8players': running 8-player server with full mod stack.");
     }
 
     let mut exclude: HashSet<&str> = HashSet::new();
@@ -575,10 +596,7 @@ fn setup_mods(s: &Settings, game_dir: &Path) -> Result<()> {
         exclude.extend(EIGHT_PLAYER_FILES);
     }
     if !s.block_no_steam_logon {
-        info!(
-            TAG,
-            "BLOCK_NO_STEAM_LOGON is off: leaving the No-Steam-logon bypass unlinked."
-        );
+        info!("BLOCK_NO_STEAM_LOGON is off: leaving the No-Steam-logon bypass unlinked.");
         exclude.extend(BLOCK_LOGON_FILES);
     }
     // Clean up links excluded by the mode or the toggle on a previous run.
@@ -610,8 +628,9 @@ fn setup_mods(s: &Settings, game_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Write the `SourceMod` administrator list from the configured entries.
 fn configure_admins(admin_users: &str, path: &Path) -> Result<()> {
-    info!(TAG, "Configuring SourceMod admins from ADMIN_USERS...");
+    info!("Configuring SourceMod admins from ADMIN_USERS...");
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -632,8 +651,8 @@ fn configure_admins(admin_users: &str, path: &Path) -> Result<()> {
             Some((id, flags)) => (unquote(id), flags.trim().to_string()),
             None => (entry.clone(), "99:z".to_string()),
         };
-        out.push_str(&format!("\"{id}\" \"{flags}\"\n"));
-        info!(TAG, "  Added admin: {id} ({flags})");
+        let _ = writeln!(out, "\"{id}\" \"{flags}\"");
+        info!("  Added admin: {id} ({flags})");
     }
     fs::write(path, out)?;
     Ok(())
@@ -644,19 +663,23 @@ fn render_template(template: &str, lookup: impl Fn(&str) -> Option<String>) -> S
     let mut out = String::with_capacity(template.len());
     let mut rest = template;
     while let Some(start) = rest.find("${") {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 2..];
+        let (before, after_start) = rest.split_at(start);
+        out.push_str(before);
+        let after = after_start.strip_prefix("${").unwrap_or_default();
         let end = after.find('}');
-        let name = end.map(|e| &after[..e]);
+        let name = end.and_then(|e| after.get(..e));
         match name {
             Some(n)
                 if !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') =>
             {
-                match lookup(n) {
-                    Some(v) => out.push_str(&v),
-                    None => out.push_str(&rest[start..start + 3 + n.len()]),
+                if let Some(v) = lookup(n) {
+                    out.push_str(&v);
+                } else {
+                    out.push_str("${");
+                    out.push_str(n);
+                    out.push('}');
                 }
-                rest = &after[n.len() + 1..];
+                rest = after.get(n.len().saturating_add(1)..).unwrap_or_default();
             }
             _ => {
                 out.push_str("${");
@@ -668,13 +691,14 @@ fn render_template(template: &str, lookup: impl Fn(&str) -> Option<String>) -> S
     out
 }
 
-fn setup_config(s: &Settings, game_dir: &Path) -> Result<()> {
+/// Render server configuration and append persistent overrides.
+fn setup_config(s: &Settings, game_dir: &Path) -> Result<(), String> {
+    let config_error = |e: std::io::Error| fail(&[format!("Could not write server.cfg: {e:#}")]);
     let cfg_dir = game_dir.join("cfg");
-    fs::create_dir_all(&cfg_dir)?;
+    fs::create_dir_all(&cfg_dir).map_err(config_error)?;
     let custom_cfg = cfg_dir.join("server_custom.cfg");
     if !custom_cfg.is_file() {
         info!(
-            TAG,
             "Creating {} for persistent cvar overrides.",
             custom_cfg.display()
         );
@@ -692,19 +716,17 @@ fn setup_config(s: &Settings, game_dir: &Path) -> Result<()> {
              // Note: L4D2 has no `sv_hibernate_when_empty` cvar (the engine reports\n\
              // \"Unknown command\"). L4D2 hibernates automatically when empty and still\n\
              // answers A2S queries, so nothing is needed to stay listed.\n",
-        )?;
+        )
+        .map_err(config_error)?;
     }
 
-    info!(
-        TAG,
-        "Templating server.cfg from /defaults/server.cfg.template..."
-    );
+    info!("Templating server.cfg from /defaults/server.cfg.template...");
     let template_path = Path::new("/defaults/server.cfg.template");
     let Ok(template) = fs::read_to_string(template_path) else {
-        fail(&[format!(
+        return Err(fail(&[format!(
             "Config template not found at {}",
             template_path.display()
-        )]);
+        )]));
     };
     let mut rendered = render_template(&template, config::template_value);
 
@@ -718,63 +740,44 @@ fn setup_config(s: &Settings, game_dir: &Path) -> Result<()> {
         sources.push(custom_cfg.clone());
     }
     for src in sources {
-        info!(
-            TAG,
-            "Appending persistent overrides from {}...",
-            src.display()
-        );
-        let content = fs::read_to_string(&src)?;
-        rendered.push_str(&format!(
+        info!("Appending persistent overrides from {}...", src.display());
+        let content = fs::read_to_string(&src).map_err(config_error)?;
+        let _ = write!(
+            rendered,
             "\n\n// ---------------------------------------------------------------------\n\
              // {}, verbatim\n\
              // ---------------------------------------------------------------------\n\
              {content}",
             src.display()
-        ));
+        );
     }
 
     let server_cfg = cfg_dir.join("server.cfg");
     if let Ok(existing) = fs::read(&server_cfg)
         && existing != rendered.as_bytes()
     {
-        info!(
-            TAG,
-            "WARNING: {} differs from the rendered template.",
-            server_cfg.display()
-        );
-        info!(
-            TAG,
-            "         It is being regenerated now, so those differences are discarded."
-        );
-        info!(
-            TAG,
-            "         Move persistent cvars to {}, which is never overwritten.",
+        warn!(
+            "{} differs from the rendered template, so it is being regenerated and those differences are discarded. Move persistent cvars to {}, which is never overwritten.",
+            server_cfg.display(),
             custom_cfg.display()
         );
     }
-    fs::write(&server_cfg, rendered.as_bytes())?;
+    fs::write(&server_cfg, rendered.as_bytes()).map_err(config_error)?;
 
     if !s.server_password.is_empty() {
-        info!(
-            TAG,
-            "NOTE: SERVER_PASSWORD is set - clients will be prompted for a password."
-        );
-        info!(
-            TAG,
-            "      L4D2 has a long-standing bug where that prompt hangs when"
-        );
-        info!(
-            TAG,
-            "      sv_allow_lobby_connect_only is 0 (the value used by the template)."
+        warn!(
+            "SERVER_PASSWORD is set, so clients will be prompted for a password. L4D2 has a long-standing bug where that prompt hangs when sv_allow_lobby_connect_only is 0 (the value used by the template)."
         );
     }
     Ok(())
 }
 
+/// Template rendering tests.
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Known variables are substituted and unknown ones preserved.
     #[test]
     fn template_substitutes_known_and_keeps_unknown() {
         let lookup = |k: &str| (k == "A").then(|| "x".to_string());

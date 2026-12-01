@@ -11,33 +11,38 @@ use poise::CreateReply;
 use poise::serenity_prelude as serenity;
 use tokio::sync::{Mutex, oneshot};
 use tokio::time::timeout;
+use tracing::{error, info, warn};
 
 use crate::a2s;
 use crate::config::Discord;
-use crate::info;
 use crate::state::{AppState, Control, Phase};
 
-const TAG: &str = "Discord";
-pub(crate) const GREEN: u32 = 0x3BA55D;
-pub(crate) const YELLOW: u32 = 0xFAA61A;
-pub(crate) const RED: u32 = 0xED4245;
+/// Embed color for a healthy server.
+pub const GREEN: u32 = 0x003B_A55D;
+/// Embed color for a transitional server state.
+pub const YELLOW: u32 = 0x00FA_A61A;
+/// Embed color for a stopped or crashed server.
+pub const RED: u32 = 0x00ED_4245;
 
+/// Shared data available to Discord commands.
 pub struct Data {
+    /// Shared server state and controls.
     pub(crate) app_state: Arc<AppState>,
+    /// Discord user IDs authorized to run commands.
     pub(crate) allowed: HashSet<u64>,
     /// One map download or delete at a time.
     pub(crate) maps_lock: Mutex<()>,
 }
 
-pub(crate) type Error = anyhow::Error;
-pub(crate) type Context<'a> = poise::Context<'a, Data, Error>;
+/// Error type used by the command framework.
+pub type Error = anyhow::Error;
+/// Command execution context.
+pub type Context<'a> = poise::Context<'a, Data, Error>;
 
+/// Start the Discord client and register its commands.
 pub async fn run(discord: Discord, app_state: Arc<AppState>) {
     if discord.allowed_users.is_empty() {
-        info!(
-            TAG,
-            "WARNING: DISCORD_ALLOWED_USERS is empty, so nobody can use the bot's commands."
-        );
+        warn!("DISCORD_ALLOWED_USERS is empty, so nobody can use the bot's commands.");
     }
     let allowed = discord.allowed_users.clone();
     let guild_id = discord.guild_id;
@@ -48,7 +53,6 @@ pub async fn run(discord: Discord, app_state: Arc<AppState>) {
         pre_command: |ctx| {
             Box::pin(async move {
                 info!(
-                    TAG,
                     "{} ({}) ran /{}",
                     ctx.author().name,
                     ctx.author().id,
@@ -76,13 +80,13 @@ pub async fn run(discord: Discord, app_state: Arc<AppState>) {
                 }
                 serenity::Command::set_global_commands(ctx, global_commands(guild_id.is_some()))
                     .await?;
-                let place = match guild_id {
-                    Some(id) => format!("in server {id}, and in DMs with the bot"),
-                    None => "in every server the bot is in, and in DMs with the bot".into(),
-                };
+                let place = guild_id.map_or_else(
+                    || "in every server the bot is in, and in DMs with the bot".into(),
+                    |id| format!("in server {id}, and in DMs with the bot"),
+                );
                 info!(
-                    TAG,
-                    "Logged in as {}; commands available {place}.", ready.user.name
+                    "Logged in as {}; commands available {place}.",
+                    ready.user.name
                 );
                 tokio::spawn(presence_loop(ctx.clone(), app_state.clone()));
                 Ok(Data {
@@ -102,10 +106,11 @@ pub async fn run(discord: Discord, app_state: Arc<AppState>) {
         Err(e) => Err(anyhow!(e)),
     };
     if let Err(e) = result {
-        eprintln!("[{TAG}] The bot stopped: {e:#}. The game server keeps running without it.");
+        error!("The bot stopped: {e:#}. The game server keeps running without it.");
     }
 }
 
+/// Construct the supported slash commands.
 fn command_list() -> Vec<poise::Command<Data, Error>> {
     vec![status(), restart(), maps()]
 }
@@ -129,12 +134,12 @@ fn global_commands(guild_copy_exists: bool) -> Vec<serenity::CreateCommand> {
     poise::builtins::create_application_commands(&commands)
 }
 
+/// Reject commands from users outside the configured allowlist.
 async fn check_allowed(ctx: Context<'_>) -> Result<bool> {
     if ctx.data().allowed.contains(&ctx.author().id.get()) {
         return Ok(true);
     }
-    info!(
-        TAG,
+    warn!(
         "Refused /{} from {} ({}): not in DISCORD_ALLOWED_USERS.",
         ctx.command().qualified_name,
         ctx.author().name,
@@ -149,15 +154,13 @@ async fn check_allowed(ctx: Context<'_>) -> Result<bool> {
     Ok(false)
 }
 
+/// Report command and framework errors to users and logs.
 async fn on_error(error: poise::FrameworkError<'_, Data, Error>) {
     match error {
         // Already answered in check_allowed.
         poise::FrameworkError::CommandCheckFailed { .. } => {}
         poise::FrameworkError::Command { error, ctx, .. } => {
-            eprintln!(
-                "[{TAG}] /{} failed: {error:#}",
-                ctx.command().qualified_name
-            );
+            error!("/{} failed: {error:#}", ctx.command().qualified_name);
             let _ = ctx
                 .send(
                     CreateReply::default()
@@ -168,7 +171,7 @@ async fn on_error(error: poise::FrameworkError<'_, Data, Error>) {
         }
         other => {
             if let Err(e) = poise::builtins::on_error(other).await {
-                eprintln!("[{TAG}] Error while handling an error: {e}");
+                error!("Error while handling an error: {e}");
             }
         }
     }
@@ -178,8 +181,9 @@ async fn on_error(error: poise::FrameworkError<'_, Data, Error>) {
 // Presence
 // ---------------------------------------------------------------------------
 
+/// Derive the Discord presence from the server state and query data.
 fn presence(phase: &Phase, info: Option<&a2s::Info>) -> (String, serenity::OnlineStatus) {
-    use serenity::OnlineStatus::*;
+    use serenity::OnlineStatus::{DoNotDisturb, Idle, Online};
     match (phase, info) {
         (Phase::Running, Some(i)) => (
             format!("{} | {}/{} players", i.map, i.players, i.max_players),
@@ -194,6 +198,7 @@ fn presence(phase: &Phase, info: Option<&a2s::Info>) -> (String, serenity::Onlin
     }
 }
 
+/// Publish presence changes while respecting Discord's rate limit.
 async fn presence_loop(ctx: serenity::Context, app_state: Arc<AppState>) {
     let mut phase_rx = app_state.phase.subscribe();
     let mut info_rx = app_state.info.subscribe();
@@ -224,6 +229,7 @@ async fn presence_loop(ctx: serenity::Context, app_state: Arc<AppState>) {
 // /status
 // ---------------------------------------------------------------------------
 
+/// Format a duration in seconds for display.
 fn fmt_duration(secs: u64) -> String {
     let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
     match (h, m) {
@@ -244,7 +250,7 @@ async fn status(ctx: Context<'_>) -> Result<()> {
     let uptime = shared
         .started_at
         .lock()
-        .unwrap()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .map(|t: Instant| fmt_duration(t.elapsed().as_secs()));
     let players = match (shared.query_addr(), &info) {
         (Some(addr), Some(_)) => a2s::query_players(addr).await.ok(),
@@ -290,7 +296,10 @@ async fn status(ctx: Context<'_>) -> Result<()> {
                 "{} | {} pts | {}",
                 p.name.replace('`', "'"),
                 p.score,
-                fmt_duration(p.seconds.max(0.0) as u64)
+                fmt_duration(
+                    Duration::try_from_secs_f32(p.seconds.max(0.0).floor())
+                        .map_or(u64::MAX, |duration| duration.as_secs())
+                )
             );
         }
         embed = embed.field("Connected", format!("```\n{list}```"), false);
@@ -362,7 +371,10 @@ async fn restart(
 
 /// Ask the supervisor to restart the server and wait for the old process to
 /// stop. `false` means it did not stop within 60 seconds.
-pub(crate) async fn stop_for_restart(app_state: &AppState) -> Result<bool> {
+///
+/// # Errors
+/// Returns an error if the supervisor's control channel is closed.
+pub async fn stop_for_restart(app_state: &AppState) -> Result<bool> {
     let (done, stopped) = oneshot::channel();
     app_state.control.send(Control::Restart { done }).await?;
     Ok(timeout(Duration::from_secs(60), stopped).await.is_ok())
@@ -370,12 +382,15 @@ pub(crate) async fn stop_for_restart(app_state: &AppState) -> Result<bool> {
 
 /// Wait up to 3 minutes for the restarted server to answer queries; the
 /// result is a sentence for the user.
-pub(crate) async fn wait_until_back(app_state: &AppState) -> String {
+pub async fn wait_until_back(app_state: &AppState) -> String {
     let mut info_rx = app_state.info.subscribe();
-    let back = timeout(Duration::from_secs(180), info_rx.wait_for(|i| i.is_some()))
-        .await
-        .ok()
-        .and_then(|r| r.ok().and_then(|i| i.clone()));
+    let back = timeout(
+        Duration::from_secs(180),
+        info_rx.wait_for(std::option::Option::is_some),
+    )
+    .await
+    .ok()
+    .and_then(|r| r.ok().and_then(|i| i.clone()));
     match back {
         Some(i) => format!(
             "Back up on `{}` ({}/{} players).",
@@ -403,52 +418,76 @@ async fn maps(
 }
 
 /// Cut `s` to at most `max` bytes without splitting a character.
-pub(crate) fn clip(s: &str, max: usize) -> String {
+pub fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_string();
     }
     let mut end = max.saturating_sub(3);
     while !s.is_char_boundary(end) {
-        end -= 1;
+        end = end.saturating_sub(1);
     }
-    format!("{}...", &s[..end])
+    format!("{}...", s.get(..end).unwrap_or_default())
 }
 
+/// Tests for command visibility and display formatting.
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn contexts_of(commands: &[serenity::CreateCommand]) -> Vec<(String, String, String)> {
+    /// Extract serialized names and installation and interaction contexts.
+    fn contexts_of(commands: &[serenity::CreateCommand]) -> Result<Vec<(String, String, String)>> {
         commands
             .iter()
             .map(|c| {
-                let v = serde_json::to_value(c).unwrap();
-                (
-                    v["name"].as_str().unwrap().to_string(),
-                    v["integration_types"].to_string(),
-                    v["contexts"].to_string(),
-                )
+                let v = serde_json::to_value(c)?;
+                Ok((
+                    v.get("name")
+                        .and_then(serde_json::Value::as_str)
+                        .ok_or_else(|| anyhow!("missing command name"))?
+                        .to_string(),
+                    v.get("integration_types")
+                        .ok_or_else(|| anyhow!("missing integration types"))?
+                        .to_string(),
+                    v.get("contexts")
+                        .ok_or_else(|| anyhow!("missing contexts"))?
+                        .to_string(),
+                ))
             })
             .collect()
     }
 
     #[test]
-    fn global_commands_reach_dms_without_doubling_a_guild_copy() {
+    /// Global commands include DMs without duplicating guild commands.
+    fn global_commands_reach_dms_without_doubling_a_guild_copy() -> Result<()> {
         // 0 = guild install / guild, 1 = user install / bot DM
-        for (name, install, contexts) in contexts_of(&global_commands(false)) {
-            assert_eq!(install, "[0,1]", "{name}");
-            assert_eq!(contexts, "[0,1]", "{name}");
+        for (name, install, contexts) in contexts_of(&global_commands(false))? {
+            anyhow::ensure!(
+                install == "[0,1]",
+                "{name}: unexpected install types: {install}"
+            );
+            anyhow::ensure!(
+                contexts == "[0,1]",
+                "{name}: unexpected contexts: {contexts}"
+            );
         }
-        let with_guild = contexts_of(&global_commands(true));
+        let with_guild = contexts_of(&global_commands(true))?;
         let names: Vec<_> = with_guild.iter().map(|c| c.0.as_str()).collect();
-        assert_eq!(names, ["status", "restart", "maps"]);
+        anyhow::ensure!(
+            names == ["status", "restart", "maps"],
+            "unexpected commands: {names:?}"
+        );
         for (name, install, contexts) in with_guild {
-            assert_eq!(install, "[0,1]", "{name}");
-            assert_eq!(contexts, "[1]", "{name}");
+            anyhow::ensure!(
+                install == "[0,1]",
+                "{name}: unexpected install types: {install}"
+            );
+            anyhow::ensure!(contexts == "[1]", "{name}: unexpected contexts: {contexts}");
         }
+        Ok(())
     }
 
     #[test]
+    /// Clipping does not split a UTF-8 character.
     fn clip_respects_characters() {
         assert_eq!(clip("short", 10), "short");
         let long = "Đêm Trắng ".repeat(20);
@@ -457,6 +496,7 @@ mod tests {
     }
 
     #[test]
+    /// Durations use the appropriate units.
     fn durations() {
         assert_eq!(fmt_duration(5), "5s");
         assert_eq!(fmt_duration(65), "1m 05s");

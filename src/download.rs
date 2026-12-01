@@ -8,10 +8,9 @@ use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use tokio::io::AsyncWriteExt;
 
-pub fn client() -> reqwest::Client {
-    builder()
-        .build()
-        .expect("HTTP client builds with static settings")
+/// Build an HTTP client with the shared settings.
+pub fn client() -> Result<reqwest::Client> {
+    Ok(builder().build()?)
 }
 
 /// Shared client settings: a stalled connection fails instead of hanging.
@@ -62,7 +61,7 @@ pub async fn to_file(
     let mut body = resp.bytes_stream();
     while let Some(chunk) = body.next().await {
         let chunk = chunk.context("download interrupted")?;
-        done += chunk.len() as u64;
+        done = done.saturating_add(u64::try_from(chunk.len())?);
         if let Some(max) = max_bytes
             && done > max
         {
@@ -79,8 +78,11 @@ pub async fn to_file(
     Ok(done)
 }
 
+/// Format a byte count in human-readable binary units.
 pub fn human_size(bytes: u64) -> String {
-    let kb = bytes as f64 / 1024.0;
+    let high = u32::try_from(bytes >> 32).unwrap_or(u32::MAX);
+    let low = u32::try_from(bytes & u64::from(u32::MAX)).unwrap_or(u32::MAX);
+    let kb = (f64::from(high).mul_add(4_294_967_296.0, f64::from(low))) / 1024.0;
     let mb = kb / 1024.0;
     if mb >= 1024.0 {
         format!("{:.1} GB", mb / 1024.0)

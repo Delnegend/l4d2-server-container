@@ -13,11 +13,14 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
+/// Magic identifying a VPK archive.
 const SIGNATURE: u32 = 0x55AA_1234;
+/// Archive index identifying data in the directory file itself.
 const IN_THIS_FILE: u16 = 0x7FFF;
 /// Refuse to read absurd directory trees into memory.
 const MAX_TREE: u32 = 64 * 1024 * 1024;
 
+/// Metadata extracted from an addon archive.
 #[derive(Debug, Default)]
 pub struct Summary {
     /// `addontitle` from addoninfo.txt.
@@ -40,18 +43,25 @@ pub struct Mission {
     pub maps: Vec<(String, String)>,
 }
 
+/// Location and preload bytes for one archive entry.
 struct Entry {
+    /// Bytes stored directly in the directory tree.
     preload: Vec<u8>,
+    /// Archive containing the remaining bytes.
     archive_index: u16,
+    /// Offset in the archive's data section.
     offset: u32,
+    /// Number of bytes in the data section.
     length: u32,
 }
 
 /// True when the first bytes look like a VPK.
 pub fn has_signature(head: &[u8]) -> bool {
-    head.len() >= 4 && u32::from_le_bytes([head[0], head[1], head[2], head[3]]) == SIGNATURE
+    head.get(..4)
+        .is_some_and(|bytes| bytes == SIGNATURE.to_le_bytes())
 }
 
+/// Inspect an addon archive for its maps, title, and campaign definition.
 pub fn inspect(path: &Path) -> Result<Summary> {
     let mut file = File::open(path)?;
     let mut head = [0u8; 12];
@@ -60,8 +70,8 @@ pub fn inspect(path: &Path) -> Result<Summary> {
     if !has_signature(&head) {
         bail!("not a VPK file");
     }
-    let version = u32::from_le_bytes(head[4..8].try_into()?);
-    let tree_size = u32::from_le_bytes(head[8..12].try_into()?);
+    let version = u32::from_le_bytes(head.get(4..8).context("missing version")?.try_into()?);
+    let tree_size = u32::from_le_bytes(head.get(8..12).context("missing tree size")?.try_into()?);
     let header_len: u64 = match version {
         1 => 12,
         2 => 28,
@@ -71,10 +81,10 @@ pub fn inspect(path: &Path) -> Result<Summary> {
         bail!("VPK directory is implausibly large");
     }
     file.seek(SeekFrom::Start(header_len))?;
-    let mut tree = vec![0u8; tree_size as usize];
+    let mut tree = vec![0u8; usize::try_from(tree_size)?];
     file.read_exact(&mut tree)
         .context("VPK directory is truncated")?;
-    let data_start = header_len + tree_size as u64;
+    let data_start = header_len.saturating_add(u64::from(tree_size));
 
     let mut summary = Summary::default();
     let mut addoninfo: Option<Entry> = None;
@@ -127,9 +137,14 @@ pub fn inspect(path: &Path) -> Result<Summary> {
 fn read_entry(file: &mut File, data_start: u64, entry: Entry) -> String {
     let mut bytes = entry.preload;
     if entry.length > 0 && entry.archive_index == IN_THIS_FILE && entry.length < 4 * 1024 * 1024 {
-        let mut rest = vec![0u8; entry.length as usize];
+        let Ok(length) = usize::try_from(entry.length) else {
+            return String::from_utf8_lossy(&bytes).into_owned();
+        };
+        let mut rest = vec![0u8; length];
         if file
-            .seek(SeekFrom::Start(data_start + entry.offset as u64))
+            .seek(SeekFrom::Start(
+                data_start.saturating_add(u64::from(entry.offset)),
+            ))
             .and_then(|_| file.read_exact(&mut rest))
             .is_ok()
         {
@@ -139,7 +154,7 @@ fn read_entry(file: &mut File, data_start: u64, entry: Entry) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// Tokens of a Valve KeyValues file: quoted strings, bare words, and the
+/// Tokens of a Valve `KeyValues` file: quoted strings, bare words, and the
 /// braces `{` `}` (returned as `None`). `//` comments are skipped.
 fn kv_tokens(text: &str) -> Vec<Option<String>> {
     let mut out = Vec::new();
@@ -180,8 +195,8 @@ fn kv_tokens(text: &str) -> Vec<Option<String>> {
 
 /// The value following the first `key` (case-insensitive).
 fn kv_value(tokens: &[Option<String>], key: &str) -> Option<String> {
-    tokens.windows(2).find_map(|w| match (&w[0], &w[1]) {
-        (Some(k), Some(v)) if k.eq_ignore_ascii_case(key) && !v.trim().is_empty() => {
+    tokens.windows(2).find_map(|w| match w {
+        [Some(k), Some(v)] if k.eq_ignore_ascii_case(key) && !v.trim().is_empty() => {
             Some(v.trim().to_string())
         }
         _ => None,
@@ -200,13 +215,16 @@ fn parse_mission(text: &str) -> (Option<String>, Vec<(String, String)>) {
     let title = kv_value(&tokens, "DisplayTitle").or_else(|| kv_value(&tokens, "Name"));
     let mut maps: Vec<(String, String)> = Vec::new();
     for (i, token) in tokens.iter().enumerate() {
-        let (Some(key), Some(Some(map))) = (token, tokens.get(i + 1)) else {
+        let (Some(key), Some(Some(map))) = (token, tokens.get(i.saturating_add(1))) else {
             continue;
         };
         if !key.eq_ignore_ascii_case("Map") || map.trim().is_empty() {
             continue;
         }
-        let display = match (tokens.get(i + 2), tokens.get(i + 3)) {
+        let display = match (
+            tokens.get(i.saturating_add(2)),
+            tokens.get(i.saturating_add(3)),
+        ) {
             (Some(Some(k)), Some(Some(v))) if k.eq_ignore_ascii_case("DisplayName") => {
                 v.trim().to_string()
             }
@@ -222,6 +240,7 @@ fn parse_mission(text: &str) -> (Option<String>, Vec<(String, String)>) {
 
 /// Compare with digit runs as numbers, so "m2" sorts before "m10".
 pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    /// Split a name into alternating digit and non-digit runs.
     fn chunks(s: &str) -> Vec<(bool, String)> {
         let mut out: Vec<(bool, String)> = Vec::new();
         for c in s.chars() {
@@ -249,41 +268,54 @@ pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     ca.len().cmp(&cb.len())
 }
 
+/// Reader over the VPK directory tree.
 struct Cursor<'a> {
+    /// Directory bytes.
     buf: &'a [u8],
+    /// Current byte offset.
     pos: usize,
 }
 
 impl<'a> Cursor<'a> {
+    /// Consume a fixed number of directory bytes.
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         let out = self
             .buf
-            .get(self.pos..self.pos + n)
+            .get(self.pos..self.pos.saturating_add(n))
             .context("VPK directory is truncated")?;
-        self.pos += n;
+        self.pos = self.pos.saturating_add(n);
         Ok(out)
     }
 
+    /// Consume a null-terminated directory string.
     fn cstr(&mut self) -> Result<&'a str> {
-        let rest = &self.buf[self.pos..];
+        let rest = self
+            .buf
+            .get(self.pos..)
+            .context("VPK directory is truncated")?;
         let len = rest
             .iter()
             .position(|&b| b == 0)
             .context("VPK directory is truncated")?;
-        self.pos += len + 1;
-        Ok(std::str::from_utf8(&rest[..len]).unwrap_or(""))
+        self.pos = self.pos.saturating_add(len).saturating_add(1);
+        Ok(
+            std::str::from_utf8(rest.get(..len).context("VPK directory is truncated")?)
+                .unwrap_or(""),
+        )
     }
 
+    /// Consume an entry header and its preload data.
     fn entry(&mut self) -> Result<Entry> {
         let b = self.take(18)?;
-        let u16_at = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
-        let u32_at = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
-        // crc(4) preload(2) archive(2) offset(4) length(4) terminator(2)
-        let preload_len = u16_at(4) as usize;
+        let preload_len = usize::from(u16::from_le_bytes(
+            b.get(4..6).context("missing preload length")?.try_into()?,
+        ));
         let entry = Entry {
-            archive_index: u16_at(6),
-            offset: u32_at(8),
-            length: u32_at(12),
+            archive_index: u16::from_le_bytes(
+                b.get(6..8).context("missing archive index")?.try_into()?,
+            ),
+            offset: u32::from_le_bytes(b.get(8..12).context("missing entry offset")?.try_into()?),
+            length: u32::from_le_bytes(b.get(12..16).context("missing entry length")?.try_into()?),
             preload: Vec::new(),
         };
         let preload = self.take(preload_len)?.to_vec();
@@ -291,14 +323,20 @@ impl<'a> Cursor<'a> {
     }
 }
 
+/// VPK parsing tests and shared fixture.
 #[cfg(test)]
 pub mod tests {
     use super::*;
 
+    /// Encode a minimal directory entry for a fixture.
     fn entry_bytes(preload: &[u8], length: u32) -> Vec<u8> {
         let mut b = Vec::new();
         b.extend_from_slice(&0u32.to_le_bytes()); // crc
-        b.extend_from_slice(&(preload.len() as u16).to_le_bytes());
+        b.extend_from_slice(
+            &u16::try_from(preload.len())
+                .unwrap_or(u16::MAX)
+                .to_le_bytes(),
+        );
         b.extend_from_slice(&IN_THIS_FILE.to_le_bytes());
         b.extend_from_slice(&0u32.to_le_bytes()); // offset
         b.extend_from_slice(&length.to_le_bytes());
@@ -322,22 +360,33 @@ pub mod tests {
         let mut vpk = Vec::new();
         vpk.extend_from_slice(&SIGNATURE.to_le_bytes());
         vpk.extend_from_slice(&1u32.to_le_bytes());
-        vpk.extend_from_slice(&(tree.len() as u32).to_le_bytes());
+        vpk.extend_from_slice(&u32::try_from(tree.len()).unwrap_or(u32::MAX).to_le_bytes());
         vpk.extend(tree);
         vpk.extend_from_slice(b"BSP!BSP!");
         vpk
     }
 
+    /// Reads map names and the addon title from a fixture.
     #[test]
-    fn reads_maps_and_title() {
+    fn reads_maps_and_title() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("l4d2d-vpk-test-{}", std::process::id()));
-        std::fs::write(&dir, sample()).unwrap();
-        let summary = inspect(&dir).unwrap();
-        std::fs::remove_file(&dir).unwrap();
-        assert_eq!(summary.maps, vec!["dbd_m1", "dbd_m2"]);
-        assert_eq!(summary.title.as_deref(), Some("Dead Before Dawn"));
+        std::fs::write(&dir, sample())?;
+        let summary = inspect(&dir)?;
+        std::fs::remove_file(&dir)?;
+        anyhow::ensure!(
+            summary.maps == vec!["dbd_m1", "dbd_m2"],
+            "unexpected maps: {:?}",
+            summary.maps
+        );
+        anyhow::ensure!(
+            summary.title.as_deref() == Some("Dead Before Dawn"),
+            "unexpected title: {:?}",
+            summary.title
+        );
+        Ok(())
     }
 
+    /// Extracts campaign titles and unique chapter maps.
     #[test]
     fn mission_titles_and_chapters() {
         let text = r#"
@@ -369,6 +418,7 @@ pub mod tests {
         );
     }
 
+    /// Sorts numeric map suffixes naturally.
     #[test]
     fn natural_order() {
         let mut v = vec!["m10", "m2", "M1", "m02b"];
@@ -376,6 +426,7 @@ pub mod tests {
         assert_eq!(v, vec!["M1", "m2", "m02b", "m10"]);
     }
 
+    /// Rejects an unrelated file signature.
     #[test]
     fn rejects_non_vpk() {
         assert!(!has_signature(b"PK\x03\x04"));

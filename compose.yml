@@ -37,6 +37,8 @@ services:
       - DISCORD_ALLOWED_USERS=${DISCORD_ALLOWED_USERS:-}
       - DISCORD_GUILD_ID=${DISCORD_GUILD_ID:-}
       - MAPS_MAX_SIZE_MB=${MAPS_MAX_SIZE_MB:-4096}
+      # Log detail of l4d2d itself (not the game server); empty keeps the default
+      - RUST_LOG=${RUST_LOG:-}
       # GAME_MANIFEST is deliberately absent here: an empty interpolation
       # default would override the value the image bakes in. The image's ARG
       # is the default and the .env file above is the override.

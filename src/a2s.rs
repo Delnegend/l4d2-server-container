@@ -13,35 +13,50 @@ use anyhow::{Context, Result, bail};
 use tokio::net::UdpSocket;
 use tokio::time::timeout;
 
+/// Header identifying a single-packet Source query response.
 const HEADER: [u8; 4] = [0xFF; 4];
 
+/// Server information returned by an `A2S_INFO` query.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Info {
+    /// Server name.
     pub name: String,
+    /// Current map name.
     pub map: String,
     /// Human players: the reported count minus bots.
     pub players: u8,
+    /// Maximum number of players.
     pub max_players: u8,
+    /// Number of bots included in the reported player count.
     pub bots: u8,
 }
 
+/// A player returned by an `A2S_PLAYER` query.
 #[derive(Clone, Debug)]
 pub struct Player {
+    /// Player name.
     pub name: String,
+    /// Player score.
     pub score: i32,
+    /// Time connected, in seconds.
     pub seconds: f32,
 }
 
+/// Cursor over a query response payload.
 struct Reader<'a> {
+    /// Response bytes.
     buf: &'a [u8],
+    /// Offset of the next byte to read.
     pos: usize,
 }
 
 impl<'a> Reader<'a> {
-    fn new(buf: &'a [u8]) -> Self {
+    /// Start reading at the beginning of a payload.
+    const fn new(buf: &'a [u8]) -> Self {
         Reader { buf, pos: 0 }
     }
 
+    /// Read exactly `n` bytes or report a truncated response.
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         let end = self.pos.checked_add(n).context("overflow")?;
         let out = self.buf.get(self.pos..end).context("truncated reply")?;
@@ -49,26 +64,34 @@ impl<'a> Reader<'a> {
         Ok(out)
     }
 
+    /// Read one byte.
     fn u8(&mut self) -> Result<u8> {
-        Ok(self.take(1)?[0])
+        self.take(1)?.first().copied().context("truncated reply")
     }
 
+    /// Read a little-endian signed integer.
     fn i32(&mut self) -> Result<i32> {
         Ok(i32::from_le_bytes(self.take(4)?.try_into()?))
     }
 
+    /// Read a little-endian floating-point value.
     fn f32(&mut self) -> Result<f32> {
         Ok(f32::from_le_bytes(self.take(4)?.try_into()?))
     }
 
+    /// Read a null-terminated, lossily decoded UTF-8 string.
     fn cstr(&mut self) -> Result<String> {
-        let rest = &self.buf[self.pos..];
+        let rest = self.buf.get(self.pos..).context("truncated reply")?;
         let len = rest
             .iter()
             .position(|&b| b == 0)
             .context("unterminated string")?;
-        let s = String::from_utf8_lossy(&rest[..len]).into_owned();
-        self.pos += len + 1;
+        let s = String::from_utf8_lossy(rest.get(..len).context("truncated reply")?).into_owned();
+        self.pos = self
+            .pos
+            .checked_add(len)
+            .and_then(|pos| pos.checked_add(1))
+            .context("overflow")?;
         Ok(s)
     }
 }
@@ -90,26 +113,32 @@ async fn exchange(
         let n = timeout(Duration::from_secs(3), sock.recv(&mut buf))
             .await
             .context("no reply")??;
-        let reply = &buf[..n];
-        if reply.len() < 5 || reply[..4] != HEADER {
+        let reply = buf.get(..n).context("truncated reply")?;
+        if !reply.starts_with(&HEADER) || reply.len() < 5 {
             bail!("not a single-packet A2S reply");
         }
-        if reply[4] == b'A' && reply.len() >= 9 {
-            let challenge = &reply[5..9];
-            match challenge_at {
-                Some(at) => req[at..at + 4].copy_from_slice(challenge),
-                None => {
-                    req.truncate(request.len());
-                    req.extend_from_slice(challenge);
-                }
+        if reply.get(4) == Some(&b'A') && reply.len() >= 9 {
+            let challenge = reply.get(5..9).context("truncated challenge")?;
+            if let Some(at) = challenge_at {
+                let end = at.checked_add(4).context("challenge offset overflow")?;
+                req.get_mut(at..end)
+                    .context("invalid challenge offset")?
+                    .copy_from_slice(challenge);
+            } else {
+                req.truncate(request.len());
+                req.extend_from_slice(challenge);
             }
             continue;
         }
-        return Ok(reply[4..].to_vec());
+        return Ok(reply.get(4..).context("truncated reply")?.to_vec());
     }
     bail!("server kept answering with a challenge")
 }
 
+/// Query the server's name, map and player counts.
+///
+/// # Errors
+/// Returns an error if the query fails or the response is malformed.
 pub async fn query_info(addr: SocketAddr) -> Result<Info> {
     let mut req = HEADER.to_vec();
     req.extend_from_slice(b"TSource Engine Query\0");
@@ -136,6 +165,10 @@ pub async fn query_info(addr: SocketAddr) -> Result<Info> {
     })
 }
 
+/// Query the server's connected players.
+///
+/// # Errors
+/// Returns an error if the query fails or the response is malformed.
 pub async fn query_players(addr: SocketAddr) -> Result<Vec<Player>> {
     let mut req = HEADER.to_vec();
     req.push(b'U');
@@ -146,7 +179,7 @@ pub async fn query_players(addr: SocketAddr) -> Result<Vec<Player>> {
         bail!("unexpected A2S_PLAYER reply type");
     }
     let count = r.u8()?;
-    let mut players = Vec::with_capacity(count as usize);
+    let mut players = Vec::with_capacity(usize::from(count));
     for _ in 0..count {
         let _index = r.u8()?;
         let name = r.cstr()?;
@@ -219,7 +252,7 @@ fn candidate_ips(port: u16) -> BTreeSet<Ipv4Addr> {
     out
 }
 
-/// Find an address the engine answers A2S_INFO on.
+/// Find an address the engine answers `A2S_INFO` on.
 pub async fn locate(port: u16) -> Option<(SocketAddr, Info)> {
     let mut targets: Vec<IpAddr> = candidate_ips(port).into_iter().map(IpAddr::V4).collect();
     targets.push(IpAddr::V4(Ipv4Addr::LOCALHOST));
@@ -232,30 +265,40 @@ pub async fn locate(port: u16) -> Option<(SocketAddr, Info)> {
     None
 }
 
+/// Tests for parsing and querying Source server responses.
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Parse null-terminated strings and little-endian numeric values.
     #[test]
-    fn parses_strings_and_numbers() {
+    fn parses_strings_and_numbers() -> Result<()> {
         let mut buf = b"abc\0".to_vec();
         buf.extend_from_slice(&7i32.to_le_bytes());
         buf.extend_from_slice(&1.5f32.to_le_bytes());
         let mut r = Reader::new(&buf);
-        assert_eq!(r.cstr().unwrap(), "abc");
-        assert_eq!(r.i32().unwrap(), 7);
-        assert_eq!(r.f32().unwrap(), 1.5);
-        assert!(r.u8().is_err());
+        let string = r.cstr()?;
+        anyhow::ensure!(string == "abc", "unexpected string: {string:?}");
+        let number = r.i32()?;
+        anyhow::ensure!(number == 7, "unexpected integer: {number}");
+        let number = r.f32()?;
+        anyhow::ensure!(
+            (number - 1.5).abs() < f32::EPSILON,
+            "unexpected float: {number}"
+        );
+        anyhow::ensure!(r.u8().is_err(), "expected an error at end of buffer");
+        Ok(())
     }
 
     /// Against a running server: `L4D2_PORT=27015 cargo test -- --ignored`.
     #[tokio::test]
-    #[ignore]
-    async fn live_server() {
-        let port: u16 = std::env::var("L4D2_PORT").map_or(27015, |p| p.parse().unwrap());
-        let (addr, info) = locate(port).await.expect("no server answered");
+    #[ignore = "needs a running L4D2 server; set L4D2_PORT"]
+    async fn live_server() -> Result<()> {
+        let port: u16 = std::env::var("L4D2_PORT").map_or(Ok(27015), |p| p.parse())?;
+        let (addr, info) = locate(port).await.context("no server answered")?;
         println!("{addr}: {info:?}");
-        let players = query_players(addr).await.expect("A2S_PLAYER failed");
+        let players = query_players(addr).await.context("A2S_PLAYER failed")?;
         println!("players: {players:?}");
+        Ok(())
     }
 }

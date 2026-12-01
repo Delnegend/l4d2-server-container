@@ -26,52 +26,63 @@ use serenity::{
 };
 use tokio::sync::watch;
 use tokio::time::timeout;
+use tracing::info;
 
 use crate::bot::{Context, GREEN, RED, YELLOW, clip, stop_for_restart, wait_until_back};
 use crate::download::human_size;
 use crate::fetch::Fetcher;
-use crate::info;
 use crate::maps::{self, Campaign};
 use crate::state::{AppState, Phase};
 use crate::workshop;
 
-const TAG: &str = "Discord";
 /// Campaigns shown per page (and offered in the dropdown).
 const PAGE_SIZE: usize = 6;
 /// A panel with no clicks for this long closes.
-const IDLE: Duration = Duration::from_secs(5 * 60);
+const IDLE: Duration = Duration::from_mins(5);
 /// Discord lets the original response be edited for 15 minutes.
-const LIFETIME: Duration = Duration::from_secs(14 * 60);
+const LIFETIME: Duration = Duration::from_mins(14);
 /// How long the Add modal may stay open.
-const MODAL_WAIT: Duration = Duration::from_secs(3 * 60);
+const MODAL_WAIT: Duration = Duration::from_mins(3);
 
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
 
+/// Screen currently shown by the maps panel.
 #[derive(Debug, PartialEq, Eq)]
 enum View {
+    /// Paginated campaign list.
     List,
     /// Index into `Panel::campaigns`.
     Detail(usize),
     /// Exactly the files shown on the confirmation screen are deleted.
     ConfirmDelete {
+        /// Name of the campaign being deleted.
         title: String,
+        /// Files and sizes presented for confirmation.
         files: Vec<(String, u64)>,
     },
+    /// Confirm a restart while players are connected.
     ConfirmRestart {
+        /// Number of connected players.
         players: u8,
     },
 }
 
+/// Cached state for an interactive panel session.
 #[derive(Default)]
 struct Panel {
+    /// Campaigns currently installed.
     campaigns: Vec<Campaign>,
+    /// Number of installed VPK files.
     vpks: usize,
+    /// Combined installed size in bytes.
     total: u64,
     /// Workshop titles already fetched, and the IDs already asked about.
     titles: HashMap<String, String>,
+    /// Workshop IDs already requested from Steam.
     asked: HashSet<String>,
+    /// Current zero-based page.
     page: usize,
     /// A result line shown at the top of the list.
     notice: Option<String>,
@@ -104,20 +115,25 @@ impl Panel {
             }
         }
         self.campaigns = maps::group(files, &self.titles);
-        self.page = self.page.min(page_count(self.campaigns.len()) - 1);
+        self.page = self
+            .page
+            .min(page_count(self.campaigns.len()).saturating_sub(1));
         Ok(())
     }
 }
 
+/// Number of pages needed for the campaign list.
 fn page_count(campaigns: usize) -> usize {
     campaigns.div_ceil(PAGE_SIZE).max(1)
 }
 
+/// Bounds of a campaign page, clamped to the list length.
 fn page_bounds(page: usize, campaigns: usize) -> std::ops::Range<usize> {
-    let start = (page * PAGE_SIZE).min(campaigns);
-    start..(start + PAGE_SIZE).min(campaigns)
+    let start = page.saturating_mul(PAGE_SIZE).min(campaigns);
+    start..start.saturating_add(PAGE_SIZE).min(campaigns)
 }
 
+/// Render the current server phase and player count.
 fn status_line(app_state: &AppState) -> String {
     let phase = app_state.phase.borrow().clone();
     let info = app_state.info.borrow().clone();
@@ -134,8 +150,11 @@ fn status_line(app_state: &AppState) -> String {
 // Rendering (pure, so it can be checked against Discord's limits in tests)
 // ---------------------------------------------------------------------------
 
+/// Embed and controls for one panel screen.
 struct Screen {
+    /// Message embed displayed to the user.
     embed: CreateEmbed,
+    /// Interactive components beneath the embed.
     rows: Vec<CreateActionRow>,
 }
 
@@ -155,12 +174,14 @@ impl Screen {
     }
 }
 
+/// Build a button scoped to this panel.
 fn button(id: &str, action: &str, label: &str, style: ButtonStyle) -> CreateButton {
     CreateButton::new(format!("{id}:{action}"))
         .label(label)
         .style(style)
 }
 
+/// Show a progress message without interactive controls.
 fn busy(text: &str) -> Screen {
     Screen {
         embed: CreateEmbed::new()
@@ -171,14 +192,16 @@ fn busy(text: &str) -> Screen {
     }
 }
 
+/// Render the current view, optionally removing controls when closed.
 fn render(view: &View, panel: &Panel, status: &str, id: &str, closed: bool) -> Screen {
     let (embed, mut rows, footer) = match view {
-        View::Detail(i) if panel.campaigns.get(*i).is_some() => {
-            detail_screen(&panel.campaigns[*i], status, id)
-        }
+        View::Detail(i) => panel.campaigns.get(*i).map_or_else(
+            || list_screen(panel, status, id),
+            |campaign| detail_screen(campaign, status, id),
+        ),
         View::ConfirmDelete { title, files } => confirm_delete_screen(title, files, id),
         View::ConfirmRestart { players } => confirm_restart_screen(*players, id),
-        View::List | View::Detail(_) => list_screen(panel, status, id),
+        View::List => list_screen(panel, status, id),
     };
     let footer = if closed {
         rows.clear();
@@ -193,8 +216,10 @@ fn render(view: &View, panel: &Panel, status: &str, id: &str, closed: bool) -> S
     Screen { embed, rows }
 }
 
+/// Rendered embed, components, and optional footer.
 type Parts = (CreateEmbed, Vec<CreateActionRow>, Option<String>);
 
+/// Summarize the files and chapters in a campaign.
 fn campaign_summary(c: &Campaign) -> String {
     let size: u64 = c.files.iter().map(|f| f.size).sum();
     let mut out = if let [only] = c.files.as_slice() {
@@ -211,9 +236,10 @@ fn campaign_summary(c: &Campaign) -> String {
     clip(&out, 400)
 }
 
+/// Render the paginated list of installed campaigns.
 fn list_screen(p: &Panel, status: &str, id: &str) -> Parts {
     let pages = page_count(p.campaigns.len());
-    let page = p.page.min(pages - 1);
+    let page = p.page.min(pages.saturating_sub(1));
     let shown = page_bounds(page, p.campaigns.len());
 
     let mut desc = String::new();
@@ -237,8 +263,13 @@ fn list_screen(p: &Panel, status: &str, id: &str) -> Parts {
     let mut rows = Vec::new();
     if !shown.is_empty() {
         let mut options = Vec::new();
-        for i in shown.clone() {
-            let c = &p.campaigns[i];
+        for (i, c) in p
+            .campaigns
+            .iter()
+            .enumerate()
+            .take(shown.end)
+            .skip(shown.start)
+        {
             embed = embed.field(clip(&c.title, 100), campaign_summary(c), false);
             options.push(
                 CreateSelectMenuOption::new(clip(&c.title, 100), i.to_string()).description(clip(
@@ -264,8 +295,10 @@ fn list_screen(p: &Panel, status: &str, id: &str) -> Parts {
     let mut buttons = Vec::new();
     if pages > 1 {
         buttons.push(button(id, "prev", "Previous", ButtonStyle::Secondary).disabled(page == 0));
-        buttons
-            .push(button(id, "next", "Next", ButtonStyle::Secondary).disabled(page + 1 >= pages));
+        buttons.push(
+            button(id, "next", "Next", ButtonStyle::Secondary)
+                .disabled(page.saturating_add(1) >= pages),
+        );
     }
     buttons.push(button(id, "add", "Add maps", ButtonStyle::Success));
     buttons.push(button(id, "refresh", "Refresh", ButtonStyle::Secondary));
@@ -283,7 +316,7 @@ fn list_screen(p: &Panel, status: &str, id: &str) -> Parts {
 
     let footer = format!(
         "Page {}/{} | {} campaigns, {} VPKs, {}",
-        page + 1,
+        page.saturating_add(1),
         pages,
         p.campaigns.len(),
         p.vpks,
@@ -292,6 +325,7 @@ fn list_screen(p: &Panel, status: &str, id: &str) -> Parts {
     (embed, rows, Some(footer))
 }
 
+/// Render a campaign's files and chapters.
 fn detail_screen(c: &Campaign, status: &str, id: &str) -> Parts {
     let mut desc = String::from("**Files**\n");
     for f in c.files.iter().take(8) {
@@ -302,14 +336,18 @@ fn detail_screen(c: &Campaign, status: &str, id: &str) -> Parts {
         desc.push('\n');
     }
     if c.files.len() > 8 {
-        let _ = writeln!(desc, "...and {} more files", c.files.len() - 8);
+        let _ = writeln!(
+            desc,
+            "...and {} more files",
+            c.files.len().saturating_sub(8)
+        );
     }
     desc.push_str("\n**Chapters**\n");
     if c.maps.is_empty() {
         desc.push_str("No maps found inside.\n");
     }
     for (n, (map, display)) in c.maps.iter().take(20).enumerate() {
-        let _ = write!(desc, "{}. `{}`", n + 1, clip(map, 80));
+        let _ = write!(desc, "{}. `{}`", n.saturating_add(1), clip(map, 80));
         if !display.is_empty() && !display.eq_ignore_ascii_case(map) {
             let _ = write!(desc, " {}", clip(display, 80));
         }
@@ -319,7 +357,7 @@ fn detail_screen(c: &Campaign, status: &str, id: &str) -> Parts {
         desc.push('\n');
     }
     if c.maps.len() > 20 {
-        let _ = writeln!(desc, "...and {} more", c.maps.len() - 20);
+        let _ = writeln!(desc, "...and {} more", c.maps.len().saturating_sub(20));
     }
     let _ = write!(desc, "\n{status}");
     let embed = CreateEmbed::new()
@@ -334,13 +372,14 @@ fn detail_screen(c: &Campaign, status: &str, id: &str) -> Parts {
     (embed, rows, Some(footer.to_string()))
 }
 
+/// Render the confirmation for deleting campaign files.
 fn confirm_delete_screen(title: &str, files: &[(String, u64)], id: &str) -> Parts {
     let mut desc = String::from("These files will be removed from the server:\n");
     for (file, size) in files.iter().take(15) {
         let _ = writeln!(desc, "`{file}` ({})", human_size(*size));
     }
     if files.len() > 15 {
-        let _ = writeln!(desc, "...and {} more", files.len() - 15);
+        let _ = writeln!(desc, "...and {} more", files.len().saturating_sub(15));
     }
     desc.push_str(
         "\nYou can add the map again later. A running server keeps it loaded until it restarts.",
@@ -356,6 +395,7 @@ fn confirm_delete_screen(title: &str, files: &[(String, u64)], id: &str) -> Part
     (embed, rows, None)
 }
 
+/// Render the confirmation for restarting with connected players.
 fn confirm_restart_screen(players: u8, id: &str) -> Parts {
     let embed = CreateEmbed::new()
         .title("Restart the server?")
@@ -374,13 +414,20 @@ fn confirm_restart_screen(players: u8, id: &str) -> Parts {
 // Adding maps
 // ---------------------------------------------------------------------------
 
+/// A direct download or one or more Workshop IDs.
 enum Source {
     /// A direct download, with a file name to fall back on.
-    Direct { url: String, hint: String },
+    Direct {
+        /// Download URL.
+        url: String,
+        /// Suggested file name.
+        hint: String,
+    },
     /// Steam Workshop items or collections.
     Workshop(Vec<String>),
 }
 
+/// Parse a user-provided download URL or Workshop reference.
 fn parse_source(raw: &str) -> Result<Source, &'static str> {
     let s = raw.trim();
     if s.starts_with("https://") || s.starts_with("http://") {
@@ -406,6 +453,7 @@ fn parse_source(raw: &str) -> Result<Source, &'static str> {
     Ok(Source::Workshop(ids))
 }
 
+/// Describe an installed VPK and its first chapter.
 fn describe(m: &maps::MapFile) -> String {
     let mut line = format!("`{}` ({})", m.file, human_size(m.size));
     if let Some(title) = m.local_title() {
@@ -423,6 +471,7 @@ fn describe(m: &maps::MapFile) -> String {
     line
 }
 
+/// Render the result of each requested installation.
 fn render_outcomes(outcomes: &[maps::Outcome]) -> String {
     let mut text = String::new();
     for o in outcomes {
@@ -437,6 +486,7 @@ fn render_outcomes(outcomes: &[maps::Outcome]) -> String {
     text
 }
 
+/// Whether any installation added or replaced a file.
 fn changed_any(outcomes: &[maps::Outcome]) -> bool {
     outcomes.iter().any(|o| {
         matches!(
@@ -463,7 +513,10 @@ async fn run_add(
                         "Downloading `{name}`: {} of {} ({}%)",
                         human_size(done),
                         human_size(t),
-                        done * 100 / t
+                        u128::from(done)
+                            .saturating_mul(100)
+                            .checked_div(u128::from(t))
+                            .unwrap_or_default()
                     ),
                     _ => format!("Downloading `{name}`: {}", human_size(done)),
                 });
@@ -541,10 +594,10 @@ async fn install(
             for o in &outcomes {
                 match &o.result {
                     Ok(maps::Done::Installed(m) | maps::Done::Updated(m)) => {
-                        info!(TAG, "Installed {} ({})", m.file, o.label);
+                        info!("Installed {} ({})", m.file, o.label);
                     }
                     Ok(maps::Done::Current) => {}
-                    Err(why) => info!(TAG, "Skipped {}: {why}", o.label),
+                    Err(why) => info!("Skipped {}: {why}", o.label),
                 }
             }
             (render_outcomes(&outcomes), changed_any(&outcomes))
@@ -562,12 +615,59 @@ fn action_of<'a>(prefix: &str, custom_id: &'a str) -> Option<&'a str> {
     custom_id.strip_prefix(prefix)
 }
 
+/// Acknowledge a component interaction without changing the message.
 async fn ack(ctx: Context<'_>, i: &serenity::ComponentInteraction) {
     let _ = i
         .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
         .await;
 }
 
+/// Prompt for a map source and install it when supplied.
+async fn add_from_modal(
+    ctx: Context<'_>,
+    i: &serenity::ComponentInteraction,
+    reply: &poise::ReplyHandle<'_>,
+    fetcher: &Fetcher,
+    addons: &std::path::Path,
+    panel: &mut Panel,
+) -> Result<bool> {
+    let modal = serenity::CreateQuickModal::new("Add maps")
+        .timeout(MODAL_WAIT)
+        .field(
+            serenity::CreateInputText::new(
+                serenity::InputTextStyle::Paragraph,
+                "Workshop link or ID, or a direct link",
+                "",
+            )
+            .placeholder("https://steamcommunity.com/sharedfiles/filedetails/?id=...")
+            .max_length(1000)
+            .required(true),
+        );
+    let Some(answer) = i.quick_modal(ctx.serenity_context(), modal).await? else {
+        return Ok(false);
+    };
+    let _ = answer
+        .interaction
+        .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
+        .await;
+    let raw = answer.inputs.first().map_or("", String::as_str);
+    match parse_source(raw) {
+        Err(why) => panel.notice = Some(why.to_string()),
+        Ok(source) => {
+            let (notice, changed) = install(ctx, reply, fetcher, source).await;
+            panel.notice = Some(notice);
+            panel.restart_pending |= changed;
+            reply.edit(ctx, busy("Refreshing...").reply()).await?;
+            panel.reload(fetcher, addons.to_path_buf()).await?;
+        }
+    }
+    Ok(true)
+}
+
+/// Open and run an interactive custom-map management panel.
+///
+/// # Errors
+/// Returns an error if Discord interaction or the initial map scan fails.
 pub async fn open(ctx: Context<'_>, file: Option<serenity::Attachment>) -> Result<()> {
     // The first reply may take a while (VPK scan, Steam titles).
     ctx.defer_ephemeral().await?;
@@ -576,7 +676,7 @@ pub async fn open(ctx: Context<'_>, file: Option<serenity::Attachment>) -> Resul
     let addons = shared.settings.addons_dir();
     let id = ctx.id().to_string();
     let prefix = format!("{id}:");
-    let fetcher = Fetcher::new();
+    let fetcher = Fetcher::new()?;
     let mut panel = Panel::default();
     let reply = ctx.send(busy("Loading custom maps...").first()).await?;
 
@@ -594,17 +694,55 @@ pub async fn open(ctx: Context<'_>, file: Option<serenity::Attachment>) -> Resul
         .await?;
     panel.reload(&fetcher, addons.clone()).await?;
 
+    run_panel(ctx, &reply, &fetcher, &addons, &mut panel, &id, &prefix).await
+}
+
+/// Choose whether restarting needs confirmation or can proceed immediately.
+async fn request_restart(
+    ctx: Context<'_>,
+    reply: &poise::ReplyHandle<'_>,
+    panel: &mut Panel,
+) -> View {
+    let shared = &ctx.data().app_state;
+    let phase = shared.phase.borrow().clone();
+    let players = shared.info.borrow().as_ref().map_or(0, |i| i.players);
+    if !phase.accepts_restart() {
+        panel.notice = Some(format!(
+            "Can't restart right now: the server is {}.",
+            phase.label().to_lowercase()
+        ));
+        View::List
+    } else if players > 0 {
+        View::ConfirmRestart { players }
+    } else {
+        panel.notice = Some(restart(ctx, reply).await);
+        panel.restart_pending = false;
+        View::List
+    }
+}
+
+/// Handle interactions until the panel expires.
+async fn run_panel(
+    ctx: Context<'_>,
+    reply: &poise::ReplyHandle<'_>,
+    fetcher: &Fetcher,
+    addons: &std::path::Path,
+    panel: &mut Panel,
+    id: &str,
+    prefix: &str,
+) -> Result<()> {
+    let shared = &ctx.data().app_state;
     let started = Instant::now();
     let mut view = View::List;
     loop {
-        let screen = render(&view, &panel, &status_line(shared), &id, false);
+        let screen = render(&view, panel, &status_line(shared), id, false);
         reply.edit(ctx, screen.reply()).await?;
 
         let wait = IDLE.min(LIFETIME.saturating_sub(started.elapsed()));
         if wait.is_zero() {
             break;
         }
-        let filter_prefix = prefix.clone();
+        let filter_prefix = prefix.to_owned();
         // Only the admin who ran the command (who passed the allow-list
         // check) can drive this panel.
         let Some(i) = serenity::ComponentInteractionCollector::new(ctx)
@@ -615,43 +753,15 @@ pub async fn open(ctx: Context<'_>, file: Option<serenity::Attachment>) -> Resul
         else {
             break;
         };
-        let Some(action) = action_of(&prefix, &i.data.custom_id) else {
+        let Some(action) = action_of(prefix, &i.data.custom_id) else {
             continue;
         };
 
         // A modal is itself the response to the click, so it cannot be acked.
         if action == "add" {
-            let modal = serenity::CreateQuickModal::new("Add maps")
-                .timeout(MODAL_WAIT)
-                .field(
-                    serenity::CreateInputText::new(
-                        serenity::InputTextStyle::Paragraph,
-                        "Workshop link or ID, or a direct link",
-                        "",
-                    )
-                    .placeholder("https://steamcommunity.com/sharedfiles/filedetails/?id=...")
-                    .max_length(1000)
-                    .required(true),
-                );
-            let Some(answer) = i.quick_modal(ctx.serenity_context(), modal).await? else {
-                continue;
-            };
-            let _ = answer
-                .interaction
-                .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
-                .await;
-            let raw = answer.inputs.first().map_or("", String::as_str);
-            match parse_source(raw) {
-                Err(why) => panel.notice = Some(why.to_string()),
-                Ok(source) => {
-                    let (notice, changed) = install(ctx, &reply, &fetcher, source).await;
-                    panel.notice = Some(notice);
-                    panel.restart_pending |= changed;
-                    reply.edit(ctx, busy("Refreshing...").reply()).await?;
-                    panel.reload(&fetcher, addons.clone()).await?;
-                }
+            if add_from_modal(ctx, &i, reply, fetcher, addons, panel).await? {
+                view = View::List;
             }
-            view = View::List;
             continue;
         }
 
@@ -669,10 +779,15 @@ pub async fn open(ctx: Context<'_>, file: Option<serenity::Attachment>) -> Resul
             }
             "back" | "cancel" => view = View::List,
             "prev" => panel.page = panel.page.saturating_sub(1),
-            "next" => panel.page = (panel.page + 1).min(page_count(panel.campaigns.len()) - 1),
+            "next" => {
+                panel.page = panel
+                    .page
+                    .saturating_add(1)
+                    .min(page_count(panel.campaigns.len()).saturating_sub(1));
+            }
             "refresh" => {
                 reply.edit(ctx, busy("Refreshing...").reply()).await?;
-                panel.reload(&fetcher, addons.clone()).await?;
+                panel.reload(fetcher, addons.to_path_buf()).await?;
                 view = View::List;
             }
             "delete" => {
@@ -687,32 +802,16 @@ pub async fn open(ctx: Context<'_>, file: Option<serenity::Attachment>) -> Resul
             }
             "confirm" => {
                 if let View::ConfirmDelete { title, files } = &view {
-                    let (notice, changed) = delete_files(ctx, &addons, title, files).await;
+                    let (notice, changed) = delete_files(ctx, addons, title, files).await;
                     panel.notice = Some(notice);
                     panel.restart_pending |= changed;
-                    panel.reload(&fetcher, addons.clone()).await?;
+                    panel.reload(fetcher, addons.to_path_buf()).await?;
                 }
                 view = View::List;
             }
-            "restart" => {
-                let phase = shared.phase.borrow().clone();
-                let players = shared.info.borrow().as_ref().map_or(0, |i| i.players);
-                if !phase.accepts_restart() {
-                    panel.notice = Some(format!(
-                        "Can't restart right now: the server is {}.",
-                        phase.label().to_lowercase()
-                    ));
-                    view = View::List;
-                } else if players > 0 {
-                    view = View::ConfirmRestart { players };
-                } else {
-                    panel.notice = Some(restart(ctx, &reply).await);
-                    panel.restart_pending = false;
-                    view = View::List;
-                }
-            }
+            "restart" => view = request_restart(ctx, reply, panel).await,
             "confirm_restart" => {
-                panel.notice = Some(restart(ctx, &reply).await);
+                panel.notice = Some(restart(ctx, reply).await);
                 panel.restart_pending = false;
                 view = View::List;
             }
@@ -721,7 +820,7 @@ pub async fn open(ctx: Context<'_>, file: Option<serenity::Attachment>) -> Resul
     }
 
     // Idle or out of time: leave a read-only snapshot instead of dead buttons.
-    let screen = render(&view, &panel, &status_line(shared), &id, true);
+    let screen = render(&view, panel, &status_line(shared), id, true);
     let _ = reply.edit(ctx, screen.reply()).await;
     Ok(())
 }
@@ -753,13 +852,13 @@ async fn delete_files(
     })
     .await
     .unwrap_or_default();
-    let mut deleted = 0;
+    let mut deleted = 0usize;
     let mut text = String::new();
     for (name, result) in &results {
         match result {
             Ok(()) => {
-                deleted += 1;
-                info!(TAG, "Deleted {name}");
+                deleted = deleted.saturating_add(1);
+                info!("Deleted {name}");
             }
             Err(why) => {
                 let _ = writeln!(text, "Could not delete `{name}`: {why}");
@@ -805,7 +904,12 @@ mod tests {
         let file_name = if long {
             format!("{}.vpk", "x".repeat(90))
         } else {
-            format!("{}.vpk", 3_000_000_000u64 + n as u64)
+            format!(
+                "{}.vpk",
+                3_000_000_000u64
+                    .checked_add(u64::try_from(n).unwrap())
+                    .unwrap()
+            )
         };
         Campaign {
             title,
@@ -825,7 +929,7 @@ mod tests {
     fn panel(count: usize, long: bool, notice: Option<String>) -> Panel {
         Panel {
             campaigns: (0..count).map(|n| campaign(n, long)).collect(),
-            vpks: count * 2,
+            vpks: count.checked_mul(2).unwrap(),
             total: 5 << 30,
             notice,
             restart_pending: true,
@@ -840,7 +944,9 @@ mod tests {
     /// Discord's published limits for embeds and components.
     fn assert_within_limits(screen: &Screen, what: &str) {
         let e = serde_json::to_value(&screen.embed).unwrap();
-        let mut total = chars(&e["title"]) + chars(&e["description"]);
+        let mut total = chars(&e["title"])
+            .checked_add(chars(&e["description"]))
+            .unwrap();
         assert!(chars(&e["title"]) <= 256, "{what}: title");
         assert!(chars(&e["description"]) <= 4096, "{what}: description");
         let fields = e["fields"].as_array().cloned().unwrap_or_default();
@@ -848,11 +954,15 @@ mod tests {
         for f in &fields {
             assert!(chars(&f["name"]) <= 256, "{what}: field name");
             assert!(chars(&f["value"]) <= 1024, "{what}: field value");
-            total += chars(&f["name"]) + chars(&f["value"]);
+            total = total
+                .checked_add(chars(&f["name"]))
+                .unwrap()
+                .checked_add(chars(&f["value"]))
+                .unwrap();
         }
         let footer = chars(&e["footer"]["text"]);
         assert!(footer <= 2048, "{what}: footer");
-        total += footer;
+        total = total.checked_add(footer).unwrap();
         assert!(total <= 6000, "{what}: embed is {total} chars");
 
         let rows = serde_json::to_value(&screen.rows).unwrap();

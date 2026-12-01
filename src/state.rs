@@ -9,6 +9,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::a2s;
 use crate::config::Settings;
 
+/// Current lifecycle phase of the game server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Phase {
     /// Downloading or unpacking server files; the text is a progress note.
@@ -26,42 +27,54 @@ pub enum Phase {
 }
 
 impl Phase {
+    /// Format the phase for display.
     pub fn label(&self) -> String {
         match self {
-            Phase::Installing(note) => format!("Installing ({note})"),
-            Phase::Starting => "Starting".into(),
-            Phase::Running => "Running".into(),
-            Phase::Restarting => "Restarting".into(),
-            Phase::Crashed(why) => format!("Crashed ({why}), restarting"),
-            Phase::Stopping => "Shutting down".into(),
+            Self::Installing(note) => format!("Installing ({note})"),
+            Self::Starting => "Starting".into(),
+            Self::Running => "Running".into(),
+            Self::Restarting => "Restarting".into(),
+            Self::Crashed(why) => format!("Crashed ({why}), restarting"),
+            Self::Stopping => "Shutting down".into(),
         }
     }
 
     /// Whether the supervisor is up and will act on a restart request.
-    pub fn accepts_restart(&self) -> bool {
-        matches!(self, Phase::Starting | Phase::Running | Phase::Crashed(_))
+    pub const fn accepts_restart(&self) -> bool {
+        matches!(self, Self::Starting | Self::Running | Self::Crashed(_))
     }
 }
 
+/// Requests sent to the engine supervisor.
 pub enum Control {
-    Restart { done: oneshot::Sender<()> },
+    /// Restart the engine and acknowledge when the old process has stopped.
+    Restart {
+        /// Receives the restart acknowledgement.
+        done: oneshot::Sender<()>,
+    },
 }
 
+/// Configuration and live state shared by daemon tasks.
 pub struct AppState {
+    /// Validated daemon settings.
     pub settings: Settings,
+    /// Current engine lifecycle phase.
     pub phase: watch::Sender<Phase>,
-    /// Latest A2S_INFO answer; `None` while the server is down or silent.
+    /// Latest `A2S_INFO` answer; `None` while the server is down or silent.
     pub info: watch::Sender<Option<a2s::Info>>,
     /// The address the engine answered queries on, once found.
     pub query_addr: Mutex<Option<SocketAddr>>,
+    /// Time the current engine process started, if any.
     pub started_at: Mutex<Option<Instant>>,
+    /// Channel for requests to the supervisor.
     pub control: mpsc::Sender<Control>,
 }
 
 impl AppState {
-    pub fn new(settings: Settings) -> (AppState, mpsc::Receiver<Control>) {
+    /// Initialize shared state and return the supervisor's control receiver.
+    pub fn new(settings: Settings) -> (Self, mpsc::Receiver<Control>) {
         let (control, control_rx) = mpsc::channel(4);
-        let app_state = AppState {
+        let app_state = Self {
             settings,
             phase: watch::Sender::new(Phase::Installing("checking for updates".into())),
             info: watch::Sender::new(None),
@@ -72,11 +85,16 @@ impl AppState {
         (app_state, control_rx)
     }
 
+    /// Publish a new lifecycle phase.
     pub fn set_phase(&self, phase: Phase) {
         self.phase.send_replace(phase);
     }
 
+    /// Return the most recently discovered query address.
     pub fn query_addr(&self) -> Option<SocketAddr> {
-        *self.query_addr.lock().unwrap()
+        *self
+            .query_addr
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }

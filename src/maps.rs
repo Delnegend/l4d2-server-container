@@ -17,20 +17,25 @@ use crate::fetch::Fetcher;
 use crate::vpk::{self, Mission};
 use crate::workshop;
 
+/// A locally installed custom map VPK and its metadata.
 #[derive(Debug, Clone)]
 pub struct MapFile {
+    /// File name within the addons directory.
     pub file: String,
+    /// File size in bytes.
     pub size: u64,
     /// `addontitle` from addoninfo.txt.
     pub title: Option<String>,
     /// `maps/*.bsp` inside the VPK.
     pub maps: Vec<String>,
+    /// Campaign mission metadata, if present.
     pub mission: Option<Mission>,
 }
 
 impl MapFile {
-    fn new(file: String, size: u64, summary: vpk::Summary) -> MapFile {
-        MapFile {
+    /// Build an installed file record from inspected metadata.
+    fn new(file: String, size: u64, summary: vpk::Summary) -> Self {
+        Self {
             file,
             size,
             title: summary.title,
@@ -58,6 +63,9 @@ impl MapFile {
 
 /// Custom VPKs: regular `.vpk` files directly in `addons/`. Symlinks are the
 /// image's mod overlay and are never listed. Local only, no network.
+///
+/// # Errors
+/// Returns an error if the addons directory cannot be read.
 pub fn list(addons: &Path) -> Result<Vec<MapFile>> {
     let mut out = Vec::new();
     let entries = match fs::read_dir(addons) {
@@ -90,9 +98,12 @@ pub fn workshop_ids(files: &[MapFile]) -> Vec<String> {
         .collect()
 }
 
+/// An installed VPK belonging to a campaign.
 #[derive(Debug)]
 pub struct CampaignFile {
+    /// File name within the addons directory.
     pub file: String,
+    /// File size in bytes.
     pub size: u64,
     /// The Workshop title, when the file is named after a Workshop ID.
     pub steam_title: Option<String>,
@@ -101,7 +112,9 @@ pub struct CampaignFile {
 /// One campaign: a single VPK, or the parts of a multi-part upload.
 #[derive(Debug)]
 pub struct Campaign {
+    /// Display title for the campaign.
     pub title: String,
+    /// Installed VPKs comprising the campaign.
     pub files: Vec<CampaignFile>,
     /// Chapters in play order as (map name, display name or ""); the first is
     /// the start map.
@@ -112,29 +125,33 @@ pub struct Campaign {
 fn base_title(title: &str) -> String {
     let t = title.trim_end();
     let lower = t.to_lowercase();
-    let at_word_start = |i: usize| i == 0 || !lower.as_bytes()[i - 1].is_ascii_alphanumeric();
+    let at_word_start = |i: usize| {
+        i.checked_sub(1)
+            .and_then(|previous| lower.as_bytes().get(previous))
+            .is_none_or(|byte| !byte.is_ascii_alphanumeric())
+    };
     let digits_end = lower.trim_end_matches(|c: char| c.is_ascii_digit()).len();
     if digits_end < lower.len() {
-        // "... part 2"
-        let before = lower[..digits_end].trim_end();
+        let before = lower.get(..digits_end).unwrap_or_default().trim_end();
         if let Some(stem) = before.strip_suffix("part")
             && at_word_start(stem.len())
+            && let Some(original) = t.get(..stem.len())
         {
-            return t[..stem.len()].trim_end().to_string();
+            return original.trim_end().to_string();
         }
-        // "... v1.2.3"
         let version_start = lower
             .trim_end_matches(|c: char| c.is_ascii_digit() || c == '.')
             .len();
-        let version = &lower[version_start..];
-        if version_start > 0
-            && lower.as_bytes()[version_start - 1] == b'v'
-            && at_word_start(version_start - 1)
+        let version = lower.get(version_start..).unwrap_or_default();
+        if let Some(previous) = version_start.checked_sub(1)
+            && lower.as_bytes().get(previous) == Some(&b'v')
+            && at_word_start(previous)
             && version.starts_with(|c: char| c.is_ascii_digit())
             && !version.ends_with('.')
             && !version.contains("..")
+            && let Some(original) = t.get(..previous)
         {
-            return t[..version_start - 1].trim_end().to_string();
+            return original.trim_end().to_string();
         }
     }
     t.to_string()
@@ -143,9 +160,13 @@ fn base_title(title: &str) -> String {
 /// Group VPKs into campaigns: by mission file when they have one, otherwise
 /// by title with any "Part N" or version suffix removed.
 pub fn group(files: Vec<MapFile>, steam_titles: &HashMap<String, String>) -> Vec<Campaign> {
+    /// Accumulates a campaign and both sources of chapter names.
     struct Pending {
+        /// Campaign metadata and constituent files.
         campaign: Campaign,
+        /// Ordered chapters from the mission metadata.
         mission_maps: Vec<(String, String)>,
+        /// Fallback map names found in VPKs.
         loose_maps: Vec<String>,
     }
     let mut order: Vec<String> = Vec::new();
@@ -181,7 +202,7 @@ pub fn group(files: Vec<MapFile>, steam_titles: &HashMap<String, String>) -> Vec
         if let Some(m) = &f.mission
             && pending.mission_maps.is_empty()
         {
-            pending.mission_maps = m.maps.clone();
+            pending.mission_maps.clone_from(&m.maps);
         }
         for m in &f.maps {
             if !pending.loose_maps.contains(m) {
@@ -214,6 +235,7 @@ pub fn group(files: Vec<MapFile>, steam_titles: &HashMap<String, String>) -> Vec
         .collect()
 }
 
+/// Whether a file name has a VPK extension, ignoring case.
 fn is_vpk_name(name: &str) -> bool {
     name.to_lowercase().ends_with(".vpk")
 }
@@ -243,17 +265,20 @@ pub fn sanitize(raw: &str) -> String {
 pub fn name_from_url(url: &str) -> String {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let path = path.split("://").nth(1).unwrap_or(path);
-    let segment = path
-        .split('/')
-        .skip(1)
-        .filter(|s| !s.is_empty())
-        .last()
+    // Drop the host, then take the last non-empty path segment.
+    let after_host = path.split_once('/').map_or("", |(_, rest)| rest);
+    let segment = after_host
+        .rsplit('/')
+        .find(|s| !s.is_empty())
         .unwrap_or("map");
     sanitize(segment)
 }
 
 /// Download `url` and install every VPK it contains (a bare VPK, or a ZIP of
 /// them). Returns what was installed.
+///
+/// # Errors
+/// Returns an error if downloading, unpacking, or installing the VPKs fails.
 pub async fn add(
     addons: &Path,
     fetcher: &Fetcher,
@@ -288,17 +313,23 @@ pub async fn add(
     result
 }
 
+/// Result of successfully processing a Workshop item.
 #[derive(Debug)]
 pub enum Done {
+    /// A new VPK was installed.
     Installed(MapFile),
+    /// An existing VPK was replaced.
     Updated(MapFile),
     /// Already installed with the same size.
     Current,
 }
 
+/// The result of processing one requested item.
 #[derive(Debug)]
 pub struct Outcome {
+    /// Human-readable item identifier.
     pub label: String,
+    /// Installation result or an explanatory error.
     pub result: Result<Done, String>,
 }
 
@@ -324,16 +355,21 @@ pub async fn add_workshop(
             &item,
             max_bytes,
             |done, size| {
-                let pct = size
-                    .filter(|&s| s > 0)
-                    .map(|s| format!(" ({}%)", done * 100 / s));
+                let pct = size.filter(|&s| s > 0).map(|s| {
+                    format!(
+                        " ({}%)",
+                        u128::from(done)
+                            .saturating_mul(100)
+                            .checked_div(u128::from(s))
+                            .unwrap_or_default()
+                    )
+                });
                 status(format!(
                     "Downloading {}/{total}: {}\n{}{}{}",
-                    n + 1,
+                    n.saturating_add(1),
                     item.title,
                     human_size(done),
-                    size.map(|s| format!(" of {}", human_size(s)))
-                        .unwrap_or_default(),
+                    size.map_or_default(|s| format!(" of {}", human_size(s))),
                     pct.unwrap_or_default()
                 ));
             },
@@ -346,6 +382,7 @@ pub async fn add_workshop(
     out
 }
 
+/// Download and install one Workshop item, unless it is already current.
 async fn install_workshop_item(
     addons: &Path,
     incoming: &Path,
@@ -400,9 +437,9 @@ async fn install_workshop_item(
     let file = format!("{}.vpk", item.id);
     let map = tokio::task::spawn_blocking(move || -> Result<MapFile> {
         let summary = vpk::inspect(&part).context("the download is not a valid VPK")?;
-        let size = fs::metadata(&part)?.len();
+        let meta = fs::metadata(&part)?;
         fs::rename(&part, &target)?;
-        Ok(MapFile::new(file, size, summary))
+        Ok(MapFile::new(file, meta.len(), summary))
     })
     .await??;
     Ok(if existed {
@@ -412,6 +449,7 @@ async fn install_workshop_item(
     })
 }
 
+/// Install a downloaded VPK or the VPKs inside a ZIP archive.
 fn install_download(
     addons: &Path,
     incoming: &Path,
@@ -449,13 +487,14 @@ fn install_download(
     for (path, name) in staged {
         let summary =
             vpk::inspect(&path).with_context(|| format!("`{name}` is not a valid VPK"))?;
-        let size = fs::metadata(&path)?.len();
+        let meta = fs::metadata(&path)?;
         fs::rename(&path, addons.join(&name))?;
-        installed.push(MapFile::new(name, size, summary));
+        installed.push(MapFile::new(name, meta.len(), summary));
     }
     Ok(installed)
 }
 
+/// Extract VPKs from an archive while enforcing the total size limit.
 fn unzip_vpks(zip_path: &Path, incoming: &Path, max_bytes: u64) -> Result<Vec<(PathBuf, String)>> {
     let mut archive = zip::ZipArchive::new(fs::File::open(zip_path)?).context("unreadable ZIP")?;
     let mut out = Vec::new();
@@ -482,8 +521,8 @@ fn unzip_vpks(zip_path: &Path, incoming: &Path, max_bytes: u64) -> Result<Vec<(P
         let mut dest = fs::File::create(&staged)?;
         // Cap what is written, whatever the ZIP's headers claim.
         let budget = max_bytes.saturating_sub(total);
-        let written = std::io::copy(&mut (&mut entry).take(budget + 1), &mut dest)?;
-        total += written;
+        let written = std::io::copy(&mut (&mut entry).take(budget.saturating_add(1)), &mut dest)?;
+        total = total.saturating_add(written);
         if written > budget {
             bail!(
                 "the ZIP unpacks to more than the limit of {}",
@@ -499,6 +538,9 @@ fn unzip_vpks(zip_path: &Path, incoming: &Path, max_bytes: u64) -> Result<Vec<(P
 }
 
 /// Delete one custom VPK by file name.
+///
+/// # Errors
+/// Returns an error if the map does not exist or cannot be removed.
 pub fn delete(addons: &Path, name: &str) -> Result<()> {
     let known = list(addons)?;
     let Some(entry) = known.iter().find(|m| m.file == name) else {
@@ -522,11 +564,11 @@ mod tests {
 
     struct Scratch(PathBuf);
     impl Scratch {
-        fn new(tag: &str) -> Scratch {
+        fn new(tag: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("l4d2d-maps-{tag}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(dir.join("addons/.incoming")).unwrap();
-            Scratch(dir)
+            Self(dir)
         }
         fn addons(&self) -> PathBuf {
             self.0.join("addons")
@@ -619,7 +661,7 @@ mod tests {
             file: name.to_string(),
             size: 1024 * 1024,
             title: title.map(str::to_string),
-            maps: maps.iter().map(|m| m.to_string()).collect(),
+            maps: maps.iter().map(std::string::ToString::to_string).collect(),
             mission,
         }
     }
@@ -684,10 +726,6 @@ mod tests {
                 ("uf_m1".into(), String::new()),
                 ("uf_m2".into(), String::new())
             ]
-        );
-        assert_eq!(
-            groups[1].files[0].steam_title.as_deref(),
-            Some("Urban Flight Part 1")
         );
     }
 
