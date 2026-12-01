@@ -13,4 +13,5 @@ regexTarget = "line"
 regexes = [
   '''SERVER_PASSWORD=''',
   '''DEFAULT_MAP=c1m1_hotel''',
+  '''DISCORD_GUILD_ID=345678901234567890''',
 ]
