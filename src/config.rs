@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use std::env;
 use std::fmt;
 use std::io::Read;
-use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use crate::log::fail;
@@ -82,10 +81,6 @@ pub struct Settings {
     pub port: u16,
     /// Name shown in the server browser (`hostname`).
     pub server_name: String,
-    /// `sv_consistency` value, validated.
-    pub sv_consistency: String,
-    /// `sv_pure` value, validated.
-    pub sv_pure: String,
     /// Steam communication port.
     pub steam_port: String,
     /// Optional client password.
@@ -170,28 +165,6 @@ fn check_quotable(name: &str, value: &str) -> Result<(), String> {
         ]));
     }
     Ok(())
-}
-
-/// Parse a small whole number that must lie in `allowed`. A blank value gives
-/// `default`. The number is returned in its plain form (`" 1 "` becomes `"1"`).
-fn small_int(
-    name: &str,
-    raw: &str,
-    default: &str,
-    allowed: &RangeInclusive<i8>,
-) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(default.to_string());
-    }
-    match trimmed.parse::<i8>() {
-        Ok(n) if allowed.contains(&n) => Ok(n.to_string()),
-        _ => Err(fail(&[format!(
-            "{name} must be a whole number from {} to {}, got '{trimmed}'.",
-            allowed.start(),
-            allowed.end()
-        )])),
-    }
 }
 
 /// Show `EXTRA_ARGS` for a log: the value after `+rcon_password`,
@@ -331,8 +304,6 @@ impl fmt::Debug for Settings {
             .field("max_players", &self.max_players)
             .field("port", &self.port)
             .field("server_name", &self.server_name)
-            .field("sv_consistency", &self.sv_consistency)
-            .field("sv_pure", &self.sv_pure)
             .field("steam_port", &self.steam_port)
             .field("server_password", &"***")
             .field("rcon_password", &"***")
@@ -409,14 +380,6 @@ impl Settings {
             check_quotable(name, value)?;
         }
         let rcon_password = new_rcon_password()?;
-        // Values that `server.cfg` carries as bare numbers.
-        let sv_consistency = small_int(
-            "SV_CONSISTENCY",
-            &var_or("SV_CONSISTENCY", "0"),
-            "0",
-            &(0..=1),
-        )?;
-        let sv_pure = small_int("SV_PURE", &var_or("SV_PURE", "0"), "0", &(-1..=2))?;
 
         let default_players = if mode == Mode::EightPlayers { "8" } else { "4" };
 
@@ -437,8 +400,6 @@ impl Settings {
             max_players: var_or("MAX_PLAYERS", default_players),
             port,
             server_name,
-            sv_consistency,
-            sv_pure,
             steam_port: var_or("STEAM_PORT", "26901"),
             server_password,
             rcon_password,
@@ -462,8 +423,6 @@ impl Settings {
             "SERVER_PASSWORD" => self.server_password.clone(),
             "STEAM_GROUP_ID" => self.steam_group_id.clone(),
             "STEAM_GROUP_EXCLUSIVE" => self.steam_group_exclusive.clone(),
-            "SV_CONSISTENCY" => self.sv_consistency.clone(),
-            "SV_PURE" => self.sv_pure.clone(),
             _ => return None,
         })
     }
@@ -732,32 +691,5 @@ mod tests {
             }
             assert!(load(&[(name, "it's fine; ok")]).is_ok());
         }
-    }
-
-    /// `sv_consistency` and `sv_pure` take only the numbers the engine knows.
-    #[test]
-    fn numeric_cvars_are_validated() {
-        for (name, good, bad) in [
-            (
-                "SV_CONSISTENCY",
-                ["0", "1"].as_slice(),
-                ["2", "-1", "x", "1\nfoo 1", "0 1"].as_slice(),
-            ),
-            (
-                "SV_PURE",
-                ["-1", "0", "1", "2"].as_slice(),
-                ["3", "-2", "yes", "0\nrcon_password x"].as_slice(),
-            ),
-        ] {
-            for value in good {
-                assert!(load(&[(name, value)]).is_ok(), "{name}={value}");
-            }
-            for value in bad {
-                assert!(refusal(&[(name, value)]).contains(name), "{name}={value:?}");
-            }
-        }
-        let settings = load(&[("SV_PURE", " 2 "), ("SV_CONSISTENCY", "")]).unwrap();
-        assert_eq!(settings.sv_pure, "2");
-        assert_eq!(settings.sv_consistency, "0");
     }
 }

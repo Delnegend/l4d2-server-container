@@ -25,8 +25,6 @@ services:
       - SERVER_PASSWORD=${SERVER_PASSWORD:-}
       - STEAM_GROUP_ID=${STEAM_GROUP_ID:-}
       - STEAM_GROUP_EXCLUSIVE=${STEAM_GROUP_EXCLUSIVE:-0}
-      - SV_CONSISTENCY=${SV_CONSISTENCY:-0}
-      - SV_PURE=${SV_PURE:-0}
       - ADMIN_USERS=${ADMIN_USERS:-}
       - EXTRA_ARGS=${EXTRA_ARGS:-}
       # Discord control bot (off while DISCORD_TOKEN is empty); see docs/discord.md

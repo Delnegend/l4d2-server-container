@@ -26,10 +26,11 @@ sv_maxcmdrate 100
 net_splitpacket_maxrate 50000
 
 // Consistency & Pure Checks
-// sv_consistency must stay 0 once a co-op campaign seats more than four
-// survivors - the consistency check rejects the extra model files.
-sv_consistency ${SV_CONSISTENCY}
-sv_pure ${SV_PURE}
+// Both stay off: sv_consistency rejects the extra model files once a co-op
+// campaign seats more than four survivors, and sv_pure can lock players out of
+// custom campaigns. cfg/server_custom.cfg can still override them.
+sv_consistency 0
+sv_pure 0
 
 // Gameplay / Voice
 sv_voiceenable 1
