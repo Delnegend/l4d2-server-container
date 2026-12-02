@@ -2,6 +2,6 @@
 //! it for status, and sending it console commands.
 
 pub mod a2s;
-pub mod rcon;
+mod rcon;
 pub mod supervisor;
 pub mod switch;

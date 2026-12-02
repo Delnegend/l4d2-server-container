@@ -103,7 +103,7 @@ fn modal_text(submitted: &serenity::ModalInteraction) -> String {
 
 /// Install maps from Workshop links or direct links, then restart the server if nobody is playing
 #[poise::command(slash_command, rename = "download-map")]
-pub async fn download_map(ctx: Context<'_>) -> Result<()> {
+pub(super) async fn download_map(ctx: Context<'_>) -> Result<()> {
     let poise::Context::Application(app) = ctx else {
         return Ok(());
     };

@@ -60,7 +60,7 @@ pub struct Settings {
     /// Name shown in the server browser (`hostname`).
     pub server_name: String,
     /// Steam communication port.
-    pub steam_port: String,
+    steam_port: String,
     /// Optional client password.
     pub server_password: String,
     /// The server's remote console password, the same one `server.cfg` gets.
@@ -146,7 +146,7 @@ fn check_quotable(name: &str, value: &str) -> Result<(), String> {
 /// Show `EXTRA_ARGS` for a log: the value after `+rcon_password`,
 /// `+sv_password` and `+password` is replaced by `***`. An argument string
 /// that cannot be split is not shown at all.
-pub fn mask_secret_args(args: &str) -> String {
+fn mask_secret_args(args: &str) -> String {
     let Some(tokens) = shlex::split(args) else {
         return "<unreadable>".to_string();
     };
@@ -251,7 +251,7 @@ fn check_extra_args(extra_args: &str) -> Result<(), String> {
 ///
 /// # Errors
 /// Returns the first token that is not a numeric ID.
-pub fn parse_ids(raw: &str) -> Result<HashSet<u64>, String> {
+fn parse_ids(raw: &str) -> Result<HashSet<u64>, String> {
     raw.split(|c: char| c == ',' || c.is_whitespace())
         .map(|s| s.trim().trim_matches(|c| c == '\'' || c == '"'))
         .filter(|s| !s.is_empty())
@@ -372,7 +372,7 @@ impl Settings {
     }
 
     /// Return the game directory within the data volume.
-    pub fn game_dir(&self) -> PathBuf {
+    fn game_dir(&self) -> PathBuf {
         self.data_dir.join("left4dead2")
     }
 

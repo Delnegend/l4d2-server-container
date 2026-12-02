@@ -9,7 +9,7 @@ use super::screen::Screen;
 use crate::maps::installed::{Campaign, CampaignFile};
 use crate::maps::names::{self, CampaignInfo, Catalog};
 
-pub(super) fn campaign(n: usize, long: bool) -> Campaign {
+fn campaign(n: usize, long: bool) -> Campaign {
     let title = if long {
         format!("Đêm Trắng {n} {}", "Dài ".repeat(120))
     } else {
@@ -84,7 +84,7 @@ pub(super) fn running() -> Live {
     }
 }
 
-pub(super) fn chars(v: &Value) -> usize {
+fn chars(v: &Value) -> usize {
     v.as_str().map_or(0, |s| s.chars().count())
 }
 

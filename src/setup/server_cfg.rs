@@ -6,7 +6,7 @@ use crate::config::{MAX_PLAYERS, Settings};
 /// Settings of the `l4dmultislots` plugin, written to
 /// `cfg/sourcemod/l4dmultislots.cfg` on the first start only. Without it the
 /// plugin would make its own file with the official four-survivor values.
-pub const L4DMULTISLOTS_CFG: &str = "\
+pub(super) const L4DMULTISLOTS_CFG: &str = "\
 // l4dmultislots: turn spare slots into actual survivors.
 // Written once on the first start. Edit it here, it is never overwritten.
 
@@ -21,7 +21,7 @@ l4d_multislots_spawn_survivors_roundstart \"1\"
 /// The text of `server.cfg` before the operator's own `server_custom.cfg` is
 /// added below it. The text values were already checked to hold no quote or
 /// line break.
-pub fn server_cfg(s: &Settings) -> String {
+pub(super) fn server_cfg(s: &Settings) -> String {
     format!(
         "\
 // Written by l4d2d at every start, so edits here are lost. Put your own cvars

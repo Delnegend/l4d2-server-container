@@ -19,7 +19,7 @@ const MAX_DEPTH: usize = 5;
 /// Steam's file type for a collection.
 const COLLECTION: i64 = 2;
 /// Most items one run installs; links beyond it are reported as skipped.
-pub const MAX_ITEMS: usize = 50;
+const MAX_ITEMS: usize = 50;
 /// The reason shown for an item left out by [`MAX_ITEMS`].
 const TOO_MANY: &str = "too many items in one run";
 /// Most items collections may expand to before the lookup is refused. Items
@@ -38,13 +38,13 @@ pub struct Item {
     /// Display title supplied by Steam.
     pub title: String,
     /// Download URL, when available.
-    pub file_url: Option<String>,
+    pub(super) file_url: Option<String>,
     /// Download size in bytes.
-    pub file_size: u64,
+    pub(super) file_size: u64,
     /// When Steam last changed the item (Unix seconds), if it says.
-    pub time_updated: Option<u64>,
+    pub(super) time_updated: Option<u64>,
     /// Why this item is left out of the run, when it is.
-    pub skip: Option<String>,
+    pub(super) skip: Option<String>,
     /// Combined short and full descriptions.
     description: String,
 }
@@ -67,7 +67,7 @@ impl Item {
 
     /// An item with the given download, for tests elsewhere.
     #[cfg(test)]
-    pub fn for_test(id: &str, file_url: &str, file_size: u64) -> Self {
+    pub(super) fn for_test(id: &str, file_url: &str, file_size: u64) -> Self {
         Self {
             id: id.to_string(),
             result: 1,
@@ -82,7 +82,7 @@ impl Item {
 }
 
 /// Whether `id` is safe to use in a file name: 1 to 20 ASCII digits.
-pub fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     (1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
 }
 
@@ -105,7 +105,7 @@ fn mark_excess(items: &mut [Item]) {
 /// it are marked as skipped with a plain reason; the rest are untouched. The
 /// size of a run is limited by the maps folder's total limit as each item is
 /// installed.
-pub fn limit_run(items: &mut [Item]) {
+pub(super) fn limit_run(items: &mut [Item]) {
     mark_excess(items);
 }
 
@@ -197,7 +197,7 @@ fn is_multipart(title: &str) -> bool {
 }
 
 /// Steam's file URL for a collection is only its preview image.
-pub fn is_preview_url(url: &str) -> bool {
+pub(super) fn is_preview_url(url: &str) -> bool {
     url.split("://")
         .nth(1)
         .and_then(|rest| rest.split(['/', '?']).next())

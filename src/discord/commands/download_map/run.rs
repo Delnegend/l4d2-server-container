@@ -103,7 +103,7 @@ async fn run_workshop(
 
 /// Carry out a plan: the Workshop batch first, then each direct link, then
 /// report the rejected lines. One failure does not stop the rest.
-pub(super) async fn run_plan(
+async fn run_plan(
     plan: Plan,
     fetcher: &Fetcher,
     addons: &Path,

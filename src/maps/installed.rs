@@ -24,14 +24,14 @@ pub struct MapFile {
     /// File size in bytes.
     pub size: u64,
     /// `addontitle` from addoninfo.txt.
-    pub title: Option<String>,
+    pub(super) title: Option<String>,
     /// `maps/*.bsp` inside the VPK.
     pub maps: Vec<String>,
     /// Campaign mission metadata, if present.
     pub mission: Option<Mission>,
     /// When the file was last written. A file newer than the running server
     /// has not been loaded by it yet.
-    pub modified: Option<std::time::SystemTime>,
+    modified: Option<std::time::SystemTime>,
 }
 
 impl MapFile {

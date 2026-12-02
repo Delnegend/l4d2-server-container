@@ -14,7 +14,7 @@ pub fn client() -> Result<reqwest::Client> {
 }
 
 /// Shared client settings: a stalled connection fails instead of hanging.
-pub fn builder() -> reqwest::ClientBuilder {
+pub(super) fn builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .user_agent("l4d2-server-container")
         .connect_timeout(Duration::from_secs(15))
@@ -36,7 +36,7 @@ impl std::error::Error for TooLarge {}
 /// The server is sending too slowly. Retrying elsewhere would only hold up
 /// the queue again.
 #[derive(Debug)]
-pub struct TooSlow(pub String);
+pub(super) struct TooSlow(pub String);
 
 impl fmt::Display for TooSlow {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -84,7 +84,7 @@ fn players_field(players: &[a2s::Player]) -> Option<String> {
 
 /// Show the server's state, current map and who is playing
 #[poise::command(slash_command)]
-pub async fn status(ctx: Context<'_>) -> Result<()> {
+pub(super) async fn status(ctx: Context<'_>) -> Result<()> {
     // Private to the admin: the server and player names are not for the channel.
     ctx.defer_ephemeral().await?;
     let shared = &ctx.data().app_state;

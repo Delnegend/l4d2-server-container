@@ -15,7 +15,7 @@ impl Scratch {
     pub fn addons(&self) -> PathBuf {
         self.0.join("addons")
     }
-    pub fn incoming(&self) -> PathBuf {
+    pub(super) fn incoming(&self) -> PathBuf {
         self.0.join("addons/.incoming")
     }
 }
@@ -25,7 +25,7 @@ impl Drop for Scratch {
     }
 }
 
-pub fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+pub(super) fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
     use std::io::Write;
     let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let opts = zip::write::SimpleFileOptions::default()

@@ -139,7 +139,7 @@ async fn exchange(
 ///
 /// # Errors
 /// Returns an error if the query fails or the response is malformed.
-pub async fn query_info(addr: SocketAddr) -> Result<Info> {
+pub(super) async fn query_info(addr: SocketAddr) -> Result<Info> {
     let mut req = HEADER.to_vec();
     req.extend_from_slice(b"TSource Engine Query\0");
     let reply = exchange(addr, &req, None).await?;
@@ -253,7 +253,7 @@ fn candidate_ips(port: u16) -> BTreeSet<Ipv4Addr> {
 }
 
 /// Find an address the engine answers `A2S_INFO` on.
-pub async fn locate(port: u16) -> Option<(SocketAddr, Info)> {
+pub(super) async fn locate(port: u16) -> Option<(SocketAddr, Info)> {
     let mut targets: Vec<IpAddr> = candidate_ips(port).into_iter().map(IpAddr::V4).collect();
     targets.push(IpAddr::V4(Ipv4Addr::LOCALHOST));
     for ip in targets {

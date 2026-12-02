@@ -19,7 +19,7 @@ fn private(text: impl Into<String>) -> CreateReply {
 
 /// Restart the game server (asks for force if players are connected)
 #[poise::command(slash_command)]
-pub async fn restart(
+pub(super) async fn restart(
     ctx: Context<'_>,
     #[description = "Restart even if players are connected"] force: Option<bool>,
 ) -> Result<()> {
@@ -83,7 +83,7 @@ pub async fn restart(
 }
 
 /// What a second restart request is told while one is under way.
-pub const ALREADY_RESTARTING: &str = "A restart is already in progress.";
+pub(super) const ALREADY_RESTARTING: &str = "A restart is already in progress.";
 
 /// Ask the supervisor to restart the server and wait for the old process to
 /// stop. `false` means it did not stop within 60 seconds, or the supervisor
@@ -91,7 +91,7 @@ pub const ALREADY_RESTARTING: &str = "A restart is already in progress.";
 ///
 /// # Errors
 /// Returns an error if the supervisor's control channel is closed.
-pub async fn stop_for_restart(app_state: &AppState) -> Result<bool> {
+pub(super) async fn stop_for_restart(app_state: &AppState) -> Result<bool> {
     let (done, stopped) = oneshot::channel();
     app_state.control.send(Control::Restart { done }).await?;
     Ok(confirmed(&timeout(Duration::from_secs(60), stopped).await))
@@ -106,7 +106,7 @@ const fn confirmed(
 
 /// Wait up to 3 minutes for the restarted server to answer queries; the
 /// result is a sentence for the user.
-pub async fn wait_until_back(app_state: &AppState) -> String {
+pub(super) async fn wait_until_back(app_state: &AppState) -> String {
     let mut info_rx = app_state.info.subscribe();
     let back = timeout(
         Duration::from_secs(180),

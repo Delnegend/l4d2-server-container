@@ -2,7 +2,7 @@
 //! bot's presence mirroring the server (map and player count). The commands
 //! themselves are in `commands/`.
 
-pub mod commands;
+mod commands;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -20,26 +20,26 @@ use crate::server::a2s;
 use crate::state::{AppState, Phase};
 
 /// Embed color for a healthy server.
-pub const GREEN: u32 = 0x003B_A55D;
+const GREEN: u32 = 0x003B_A55D;
 /// Embed color for a transitional server state.
-pub const YELLOW: u32 = 0x00FA_A61A;
+const YELLOW: u32 = 0x00FA_A61A;
 /// Embed color for a stopped or crashed server.
-pub const RED: u32 = 0x00ED_4245;
+const RED: u32 = 0x00ED_4245;
 
 /// Shared data available to Discord commands.
-pub struct Data {
+struct Data {
     /// Shared server state and controls.
-    pub(crate) app_state: Arc<AppState>,
+    app_state: Arc<AppState>,
     /// Discord user IDs authorized to run commands.
-    pub(crate) allowed: HashSet<u64>,
+    allowed: HashSet<u64>,
     /// One map download or delete at a time.
-    pub(crate) maps_lock: Mutex<()>,
+    maps_lock: Mutex<()>,
 }
 
 /// Error type used by the command framework.
-pub type Error = anyhow::Error;
+type Error = anyhow::Error;
 /// Command execution context.
-pub type Context<'a> = poise::Context<'a, Data, Error>;
+type Context<'a> = poise::Context<'a, Data, Error>;
 
 /// Start the Discord client and register its commands.
 pub async fn run(discord: Discord, app_state: Arc<AppState>) {
@@ -233,7 +233,7 @@ async fn presence_loop(ctx: serenity::Context, app_state: Arc<AppState>) {
 }
 
 /// Cut `s` to at most `max` bytes without splitting a character.
-pub fn clip(s: &str, max: usize) -> String {
+fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_string();
     }

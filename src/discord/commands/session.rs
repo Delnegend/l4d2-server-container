@@ -72,11 +72,11 @@ pub(super) enum View {
 }
 
 /// How a session ended: the text shown in place of the buttons.
-pub(super) struct Done {
+struct Done {
     /// Whether it went as intended.
-    pub(super) ok: bool,
+    ok: bool,
     /// What happened.
-    pub(super) text: String,
+    text: String,
 }
 
 /// One press on a button or choice in a dropdown.
@@ -94,7 +94,7 @@ pub(super) struct Session<'a> {
     /// The command's context, used to edit the message.
     pub(super) ctx: Context<'a>,
     /// The message.
-    pub(super) reply: poise::ReplyHandle<'a>,
+    reply: poise::ReplyHandle<'a>,
     /// HTTP access to Steam, with the dpi-proxy fallback.
     pub(super) fetcher: Fetcher,
     /// What has been loaded from disk and Steam.
@@ -102,7 +102,7 @@ pub(super) struct Session<'a> {
     /// Which screen is showing.
     pub(super) view: View,
     /// Set when the session is over; the message then shows this instead.
-    pub(super) done: Option<Done>,
+    done: Option<Done>,
     /// This message's id, the command's interaction id.
     id: String,
     /// Counts screens, see the module docs.

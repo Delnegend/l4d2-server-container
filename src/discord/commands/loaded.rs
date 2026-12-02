@@ -15,7 +15,7 @@ use crate::net::fetch::Fetcher;
 use crate::state::AppState;
 
 /// Render the current server phase and player count.
-pub(super) fn status_line(app_state: &AppState) -> String {
+fn status_line(app_state: &AppState) -> String {
     let phase = app_state.phase.borrow().clone();
     let info = app_state.info.borrow().clone();
     match (&phase, &info) {

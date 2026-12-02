@@ -24,7 +24,7 @@ use crate::net::download::human_size;
 
 /// Delete an installed custom map
 #[poise::command(slash_command, rename = "delete-map")]
-pub async fn delete_map(ctx: Context<'_>) -> Result<()> {
+pub(super) async fn delete_map(ctx: Context<'_>) -> Result<()> {
     run_session(ctx, "Delete map", "/delete-map", View::Pick { page: 0 }).await
 }
 
@@ -214,7 +214,7 @@ impl Session<'_> {
 ///
 /// # Errors
 /// Returns an error if the map does not exist or cannot be removed.
-pub fn delete(addons: &Path, name: &str) -> Result<()> {
+fn delete(addons: &Path, name: &str) -> Result<()> {
     let known = list(addons)?;
     let Some(entry) = known.iter().find(|m| m.file == name) else {
         bail!("that file is no longer installed");

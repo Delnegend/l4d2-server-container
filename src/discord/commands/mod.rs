@@ -33,7 +33,7 @@ mod testing;
 use crate::discord::{Data, Error};
 
 /// Every slash command, in the order Discord lists them.
-pub fn all() -> Vec<poise::Command<Data, Error>> {
+pub(super) fn all() -> Vec<poise::Command<Data, Error>> {
     vec![
         status::status(),
         restart::restart(),

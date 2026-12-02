@@ -210,7 +210,7 @@ fn derived_chapter_name(map: &str, chapter: u32) -> String {
 
 /// Build the game's own campaigns from its map names and its localization
 /// (lowercased token to text).
-pub fn build_stock(tokens: &HashMap<String, String>, maps: &[String]) -> Vec<CampaignInfo> {
+fn build_stock(tokens: &HashMap<String, String>, maps: &[String]) -> Vec<CampaignInfo> {
     let mut sorted: Vec<&String> = maps.iter().collect();
     sorted.sort();
     let mut grouped: BTreeMap<u32, BTreeMap<u32, String>> = BTreeMap::new();
@@ -293,7 +293,7 @@ fn load_tokens(data_dir: &Path) -> anyhow::Result<HashMap<String, String>> {
 }
 
 /// Find the game's own campaigns on disk.
-pub fn load_stock(data_dir: &Path) -> Vec<CampaignInfo> {
+fn load_stock(data_dir: &Path) -> Vec<CampaignInfo> {
     let tokens = load_tokens(data_dir).unwrap_or_else(|e| {
         warn!("Could not read the game's map names ({e:#}); using tidied-up internal names.");
         HashMap::new()

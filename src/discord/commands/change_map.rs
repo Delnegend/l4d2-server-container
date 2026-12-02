@@ -24,7 +24,7 @@ use crate::state::Phase;
 
 /// Switch the running server to another map
 #[poise::command(slash_command, rename = "change-map")]
-pub async fn change_map(ctx: Context<'_>) -> Result<()> {
+pub(super) async fn change_map(ctx: Context<'_>) -> Result<()> {
     run_session(ctx, "Switch map", "/change-map", View::Play { page: 0 }).await
 }
 

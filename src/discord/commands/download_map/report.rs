@@ -8,7 +8,7 @@ use crate::net::download::human_size;
 
 /// Describe an installed campaign by its title, size and chapter count. The
 /// file name falls back in only when the addon has no title at all.
-pub(super) fn describe(m: &MapFile) -> String {
+fn describe(m: &MapFile) -> String {
     let title = m
         .local_title()
         .map_or_else(|| m.stem().to_string(), str::to_string);
@@ -23,7 +23,7 @@ pub(super) fn describe(m: &MapFile) -> String {
 }
 
 /// Count the outcomes by kind, as one line like "2 installed, 1 skipped".
-pub(super) fn summary(outcomes: &[Outcome]) -> String {
+fn summary(outcomes: &[Outcome]) -> String {
     let (mut installed, mut updated, mut current, mut skipped) = (0usize, 0usize, 0usize, 0usize);
     for o in outcomes {
         let counter = match &o.result {

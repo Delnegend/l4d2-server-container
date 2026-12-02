@@ -30,11 +30,11 @@ const MAX_MAPS: usize = 5_000;
 #[derive(Debug, Default)]
 pub struct Summary {
     /// `addontitle` from addoninfo.txt.
-    pub title: Option<String>,
+    pub(super) title: Option<String>,
     /// Map names from `maps/*.bsp`, in natural order (m2 before m10).
-    pub maps: Vec<String>,
+    pub(super) maps: Vec<String>,
     /// The campaign definition from `missions/*.txt`, if the addon has one.
-    pub mission: Option<Mission>,
+    pub(super) mission: Option<Mission>,
 }
 
 /// A campaign definition (`missions/<key>.txt`).
@@ -42,9 +42,9 @@ pub struct Summary {
 pub struct Mission {
     /// The file's name without `.txt`, lowercased; identifies the campaign
     /// across multi-part addons.
-    pub key: String,
+    pub(super) key: String,
     /// `DisplayTitle`, or `Name` when there is none.
-    pub title: Option<String>,
+    pub(super) title: Option<String>,
     /// Chapters in play order, as (map name, display name or "").
     pub maps: Vec<(String, String)>,
 }
@@ -78,7 +78,7 @@ impl Entry {
 }
 
 /// True when the first bytes look like a VPK.
-pub fn has_signature(head: &[u8]) -> bool {
+pub(super) fn has_signature(head: &[u8]) -> bool {
     head.get(..4)
         .is_some_and(|bytes| bytes == SIGNATURE.to_le_bytes())
 }
@@ -89,7 +89,7 @@ pub fn has_signature(head: &[u8]) -> bool {
 /// Fails when the header or directory is damaged: text that is not UTF-8, an
 /// entry whose data lies outside the file, or an implausible number of files
 /// or maps.
-pub fn inspect(path: &Path) -> Result<Summary> {
+pub(super) fn inspect(path: &Path) -> Result<Summary> {
     let mut file = File::open(path)?;
     let (tree, data_start, file_len) = read_tree(&mut file)?;
     let data_len = file_len.saturating_sub(data_start);
@@ -191,7 +191,7 @@ const MAX_SET_FILE: u32 = 16 * 1024 * 1024;
 /// directory and `pak01_000.vpk`, `pak01_001.vpk`, ... hold the data.
 /// `wanted` is a path inside the archive such as `resource/x.txt`; the match
 /// ignores case. `Ok(None)` means the archive has no such file.
-pub fn read_from_set(dir_vpk: &Path, wanted: &str) -> Result<Option<Vec<u8>>> {
+pub(super) fn read_from_set(dir_vpk: &Path, wanted: &str) -> Result<Option<Vec<u8>>> {
     let mut file = File::open(dir_vpk)?;
     let (tree, data_start, _) = read_tree(&mut file)?;
     let wanted = wanted.to_lowercase();
@@ -259,7 +259,7 @@ pub fn read_from_set(dir_vpk: &Path, wanted: &str) -> Result<Option<Vec<u8>>> {
 
 /// Every `"key" "value"` pair in a Valve `KeyValues` file (nesting ignored),
 /// keyed by the lowercased key. Used for the game's localization files.
-pub fn kv_pairs(text: &str) -> std::collections::HashMap<String, String> {
+pub(super) fn kv_pairs(text: &str) -> std::collections::HashMap<String, String> {
     let tokens = kv_tokens(text);
     let mut pairs = std::collections::HashMap::new();
     let mut i = 0usize;
@@ -382,7 +382,7 @@ fn parse_mission(text: &str) -> (Option<String>, Vec<(String, String)>) {
 
 /// Compare with digit runs as numbers, so "m2" sorts before "m10". Letters
 /// compare without regard to case. Allocates nothing.
-pub fn natural_cmp(a: &str, b: &str) -> Ordering {
+pub(super) fn natural_cmp(a: &str, b: &str) -> Ordering {
     let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
     // True while both sides are inside the same run of non-digits.
     let mut in_text = false;

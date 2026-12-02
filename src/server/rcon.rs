@@ -111,7 +111,7 @@ fn listening_ip(table: &str, port: u16) -> Option<Ipv4Addr> {
 
 /// Where to reach the server's remote console: the address its TCP listener
 /// is on, or `fallback` when none is found.
-pub fn server_addr(port: u16, fallback: SocketAddr) -> SocketAddr {
+pub(super) fn server_addr(port: u16, fallback: SocketAddr) -> SocketAddr {
     std::fs::read_to_string("/proc/net/tcp")
         .ok()
         .and_then(|table| listening_ip(&table, port))
@@ -124,7 +124,7 @@ pub fn server_addr(port: u16, fallback: SocketAddr) -> SocketAddr {
 /// # Errors
 /// Fails when the server cannot be reached, closes the connection, or refuses
 /// the password.
-pub async fn exec(addr: SocketAddr, password: &str, command: &str) -> Result<String> {
+pub(super) async fn exec(addr: SocketAddr, password: &str, command: &str) -> Result<String> {
     let mut stream = timeout(STEP_TIMEOUT, TcpStream::connect(addr))
         .await
         .context("timed out connecting to the server's remote console")?

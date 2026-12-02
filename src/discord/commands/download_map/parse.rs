@@ -6,10 +6,10 @@ use crate::maps::install::name_from_url;
 use crate::maps::workshop;
 
 /// How many lines of the Download maps box are used; later ones are rejected.
-pub(super) const MAX_LINES: usize = 25;
+const MAX_LINES: usize = 25;
 
 /// What a line of the Download maps box can be: a direct download or Workshop IDs.
-pub(super) enum Source {
+enum Source {
     /// A direct download, with a file name to fall back on.
     Direct {
         /// Download URL.
@@ -22,7 +22,7 @@ pub(super) enum Source {
 }
 
 /// Parse one line: a download URL or a Workshop link or ID.
-pub(super) fn parse_line(line: &str) -> Result<Source, &'static str> {
+fn parse_line(line: &str) -> Result<Source, &'static str> {
     let s = line.trim();
     if s.starts_with("https://") || s.starts_with("http://") {
         let host = s
