@@ -14,6 +14,8 @@ from one of a few settings, and the log tells you which.
 
 ## The server is not showing up
 
+First check `/status`: a server that says `Sleeping (no players)` was stopped on purpose after `IDLE_STOP_MINUTES` without players. Run `/restart` to start it.
+
 The server can be healthy (map loaded, no errors, direct `connect <ip>:27015`
 works) and still never appear in the server browser or the Steam group list.
 Discovery needs the server to answer A2S queries (the query protocol browsers

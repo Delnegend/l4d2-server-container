@@ -89,7 +89,7 @@ Public Bot back on: the allowed-users list still protects the commands.
 | Command | Does |
 |---|---|
 | `/status` | Shows state, uptime, map, player count and the connected players (name, score, time on server). Lists at most 20 players, then "and N more". |
-| `/restart` | Stops the server cleanly and starts it again, then reports the map once it answers (waits up to 60 s for the stop and 3 minutes for the restart). See the rules below. |
+| `/restart` | Stops the server cleanly and starts it again, then reports the map once it answers (waits up to 60 s for the stop and 3 minutes for the restart). It is also how you wake a server that went to sleep. See the rules below. |
 | `/download-map` | Opens a form: paste Steam Workshop links or direct links. Installs them, then restarts the server if nobody is playing. See [`/download-map`](#download-map). |
 | `/change-map` | Switches the running server to another campaign or chapter. See [`/change-map`](#change-map). |
 | `/delete-map` | Deletes an installed custom campaign after you confirm. See [`/delete-map`](#delete-map). |
@@ -102,6 +102,7 @@ Public Bot back on: the allowed-users list still protects the commands.
 - A second restart asked for while one is under way is refused ("A restart is
   already in progress.").
 - It refuses while the server is installing, restarting or shutting down.
+- On a sleeping server (see below) it just starts it, with no player check.
 
 **Rules for every command:**
 
@@ -222,6 +223,7 @@ not restart when:
 | The player count is unknown (the server is running but not answering queries) | Someone may be connected; run `/restart` yourself. |
 | Another restart is already in progress | That a restart is under way; run `/restart` if the maps are missing afterwards. |
 | The server is installing, restarting or shutting down | That it was not restarted; run `/restart` once it is up. |
+| The server is asleep (see below) | That it was not started; the new maps load the next time you run `/restart`. |
 
 #### Blocked networks
 
@@ -272,6 +274,7 @@ when the server is not answering queries).
 | Map added after the server started | Marked "Restart needed"; its chapters cannot be picked until you run `/restart`. (`/download-map` restarts for you unless players were connected.) |
 | Server cannot find the map, or does not move within 45 seconds | You are told, and nothing else changes. |
 | Server is starting, restarting or installing | "Can't switch right now"; switching only works while it is running. |
+| Server is asleep | It is woken first (the message says so, and it waits until the server answers), then the map is switched. |
 
 ### `/delete-map`
 
@@ -295,6 +298,24 @@ The bot's status line mirrors the server. Map and player count are polled every
 | Do not disturb, `Installing: part 2/5, 40%` | First start or update, downloading the server files. |
 | Do not disturb, `Crashed, restarting` | The engine exited on its own; it is started again after 10 seconds. After 5 crashes in 10 minutes the container exits. |
 | Do not disturb, `Shutting down` | The container is stopping. |
+| Idle, `Sleeping, no players. /restart wakes it` | See below. |
+
+### Sleeping when empty
+
+With `IDLE_STOP_MINUTES` (30 by default), the game server is stopped after that
+many minutes with nobody on it. The container and the bot keep running, `/status`
+says `Sleeping (no players)`, and the status line says to use `/restart`.
+
+- **Anyone on `DISCORD_ALLOWED_USERS` can wake it**, with `/restart` or by using
+  `/change-map`. A stopped server is not in the server browser or the Steam group
+  list, and people outside that list cannot start it. If they usually join without
+  you, put them on the list or set `IDLE_STOP_MINUTES=0`.
+- **It never sleeps while the player count is unknown** (the server not answering
+  queries), and any player resets the countdown.
+- **Installing maps does not wake it.** `/download-map` tells you the maps load
+  the next time you run `/restart`.
+- Without a bot and at least one allowed user, nothing could wake the server, so
+  it never sleeps.
 
 ### Where you can see it
 

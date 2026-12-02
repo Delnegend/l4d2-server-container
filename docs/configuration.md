@@ -35,6 +35,7 @@ Compose passes the variables listed in `compose.yml`, plus everything else in
 | `DISCORD_TOKEN` | `""` | Bot token. Empty turns the bot off. Setup: [discord.md](discord.md). |
 | `DISCORD_ALLOWED_USERS` | `""` | Discord user IDs allowed to use the bot, separated by commas. Empty means nobody. A value that is not a number stops the start. |
 | `DISCORD_GUILD_ID` | `""` | One Discord server that gets the slash commands instantly. Empty: every server the bot is in. DMs work either way. |
+| `IDLE_STOP_MINUTES` | `30` | Stops the game server after this many minutes with nobody on it. It stays stopped (the container and the bot keep running) until `/restart` in Discord starts it again. `0` turns it off. Ignored without a Discord bot and at least one allowed user, because nobody could wake it. See [discord.md](discord.md#commands). |
 | `MAPS_MAX_TOTAL_MB` | `10240` | Most all custom maps together may take up (10 GB). Counts the `.vpk` files in `addons/`. `/download-map` refuses what does not fit. No per-map limit. Must be a whole number above 0. |
 
 ### Other

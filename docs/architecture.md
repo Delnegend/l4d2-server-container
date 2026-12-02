@@ -137,7 +137,7 @@ The engine resolves `exec` (as in `exec somefile.cfg`) against the **install roo
 |---|---|
 | Setup, once per container start | Checks the environment, installs or updates the server files (see above), creates the `cfg`, `addons`, `maps` and `scripts` folders, links `bin/steamclient.so` into `~/.steam/sdk32`, links the mod overlay, writes the first-run `l4dmultislots.cfg`, the admins and `server.cfg`. |
 | Supervision | Starts `srcds_run -norestart` (which runs `srcds_linux`) in its own process group, with a pipe on its console. Restarts it 10 s after a crash; after 5 crashes within 10 minutes it exits so the container restart policy takes over. Also reaps orphaned processes, which PID 1 must do. |
-| Status and control | Asks the server over A2S (the server-browser protocol) for map and player count every 15 s. At start it retries a visibility self-check for up to 120 s (12 tries, 10 s apart). Runs the optional Discord bot; see [discord.md](discord.md). |
+| Status and control | Asks the server over A2S (the server-browser protocol) for map and player count every 15 s. At start it retries a visibility self-check for up to 120 s (12 tries, 10 s apart). After `IDLE_STOP_MINUTES` without players it stops the game and waits (phase `Sleeping`) until a `/restart` wakes it. Runs the optional Discord bot; see [discord.md](discord.md). |
 
 Start order: read settings, start the Discord bot (if `DISCORD_TOKEN` is set), run setup, read the map names, then supervise the engine.
 
