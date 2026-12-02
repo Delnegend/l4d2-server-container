@@ -8,23 +8,13 @@ use std::io::Read;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
-use tracing::{info, warn};
-
 use crate::log::fail;
 
 /// The map the server starts on. Not configurable: players change maps with
 /// `/change-map`.
 pub const START_MAP: &str = "c1m1_hotel";
 
-/// Example passwords that were published in this project's files. A server
-/// using one of them can be taken over by anyone who has read the repository.
-const PLACEHOLDER_PASSWORDS: &[&str] = &[
-    "ChangeMeRcon123",
-    "ChangeThisRconPassword123",
-    "ChangeThisRcon123",
-];
-
-/// Length of the RCON password generated when `RCON_PASSWORD` is unset.
+/// Length of the RCON password generated at every start.
 const GENERATED_PASSWORD_LEN: usize = 24;
 
 /// Characters a generated password is made of.
@@ -101,7 +91,7 @@ pub struct Settings {
     /// Optional client password.
     pub server_password: String,
     /// The server's remote console password, the same one `server.cfg` gets.
-    /// Random for this run when `RCON_PASSWORD` is not set.
+    /// Random for each run; only this program ever uses it.
     pub rcon_password: String,
     /// Steam group allowed to find the server.
     pub steam_group_id: String,
@@ -166,11 +156,6 @@ fn generate_password(
 fn random_password() -> std::io::Result<String> {
     let mut urandom = std::fs::File::open("/dev/urandom")?;
     generate_password(&mut |buf| urandom.read_exact(buf))
-}
-
-/// Whether `password` is one of the example passwords this project published.
-fn is_placeholder_password(password: &str) -> bool {
-    PLACEHOLDER_PASSWORDS.contains(&password)
 }
 
 /// Refuse a value that cannot be written inside double quotes in `server.cfg`.
@@ -325,34 +310,15 @@ pub fn parse_ids(raw: &str) -> Result<HashSet<u64>, String> {
         .collect()
 }
 
-/// Decide the RCON password: the configured one, or a random one for this run.
-fn rcon_password_from(configured: Option<String>) -> Result<String, String> {
-    let Some(password) = configured else {
-        let password = random_password().map_err(|e| {
-            fail(&[
-                format!("Could not generate a random RCON password ({e})."),
-                "Set RCON_PASSWORD to a password of your own and restart the container.".into(),
-            ])
-        })?;
-        info!(
-            "RCON_PASSWORD is not set, so a random password is in use until the container restarts. The Discord bot uses it automatically; to use the server console from outside, set RCON_PASSWORD."
-        );
-        return Ok(password);
-    };
-    if password.is_empty() {
-        return Err(fail(&[
-            "RCON_PASSWORD is set but empty, which turns the server's remote console off.".into(),
-            String::new(),
-            "Set it to a password of your own, or remove the line to get a random one.".into(),
-        ]));
-    }
-    check_quotable("RCON_PASSWORD", &password)?;
-    if is_placeholder_password(&password) {
-        warn!(
-            "RCON_PASSWORD is a published example password: anyone who has read the project files knows it. Change it now."
-        );
-    }
-    Ok(password)
+/// Make up the RCON password for this run. Only this program talks to the
+/// server's remote console, so nobody ever needs to know it.
+fn new_rcon_password() -> Result<String, String> {
+    random_password().map_err(|e| {
+        fail(&[
+            format!("Could not generate a random RCON password ({e})."),
+            "Check that /dev/urandom can be read inside the container.".into(),
+        ])
+    })
 }
 
 impl fmt::Debug for Settings {
@@ -442,7 +408,7 @@ impl Settings {
         ] {
             check_quotable(name, value)?;
         }
-        let rcon_password = rcon_password_from(get("RCON_PASSWORD"))?;
+        let rcon_password = new_rcon_password()?;
         // Values that `server.cfg` carries as bare numbers.
         let sv_consistency = small_int(
             "SV_CONSISTENCY",
@@ -677,7 +643,6 @@ mod tests {
     #[test]
     fn debug_output_hides_secrets() {
         let settings = load(&[
-            ("RCON_PASSWORD", "rconsecret"),
             ("SERVER_PASSWORD", "joinsecret"),
             ("EXTRA_ARGS", "+rcon_password argsecret"),
             ("DISCORD_TOKEN", "tokensecret"),
@@ -686,7 +651,7 @@ mod tests {
         .unwrap();
         let shown = format!("{settings:?} {:?}", settings.discord);
         for secret in [
-            "rconsecret",
+            settings.rcon_password.as_str(),
             "joinsecret",
             "argsecret",
             "tokensecret",
@@ -707,15 +672,27 @@ mod tests {
         assert_eq!(load(&[]).unwrap().port, 27015);
     }
 
-    /// An unset RCON password becomes a random one; each run gets its own.
+    /// The RCON password is random, new for each run, and cannot be chosen.
     #[test]
-    fn unset_rcon_password_is_random() {
-        let first = load(&[]).unwrap().rcon_password;
-        let second = load(&[]).unwrap().rcon_password;
-        assert_eq!(first.len(), GENERATED_PASSWORD_LEN);
-        assert!(first.chars().all(|c| c.is_ascii_alphanumeric()));
-        assert_ne!(first, second);
-        assert!(!is_placeholder_password(&first));
+    fn rcon_password_is_random_each_run() {
+        let first = load(&[]).unwrap();
+        let second = load(&[]).unwrap();
+        assert_eq!(first.rcon_password.len(), GENERATED_PASSWORD_LEN);
+        assert!(
+            first
+                .rcon_password
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric())
+        );
+        assert_ne!(first.rcon_password, second.rcon_password);
+        // The server.cfg template gets the same password the bot uses.
+        assert_eq!(
+            first.template_value("RCON_PASSWORD").as_deref(),
+            Some(first.rcon_password.as_str())
+        );
+        // An old RCON_PASSWORD in the environment is ignored.
+        let ignored = load(&[("RCON_PASSWORD", "chosen")]).unwrap();
+        assert_ne!(ignored.rcon_password, "chosen");
     }
 
     /// The generator uses every byte value fairly and gives up on bad input.
@@ -738,35 +715,12 @@ mod tests {
         assert!(generate_password(&mut failing).is_err());
     }
 
-    /// An empty RCON password is a configuration error; a real one is kept.
-    #[test]
-    fn empty_rcon_password_is_refused() {
-        assert!(refusal(&[("RCON_PASSWORD", "")]).contains("RCON_PASSWORD"));
-        let settings = load(&[("RCON_PASSWORD", "Sup3rSecret")]).unwrap();
-        assert_eq!(settings.rcon_password, "Sup3rSecret");
-        assert_eq!(
-            settings.template_value("RCON_PASSWORD").as_deref(),
-            Some("Sup3rSecret")
-        );
-    }
-
-    /// Every published example password is recognised (and still accepted).
-    #[test]
-    fn placeholder_passwords_are_recognised() {
-        for password in PLACEHOLDER_PASSWORDS {
-            assert!(is_placeholder_password(password));
-            assert!(load(&[("RCON_PASSWORD", password)]).is_ok());
-        }
-        assert!(!is_placeholder_password("Sup3rSecret"));
-    }
-
     /// Quotes and line breaks are refused in each value written inside quotes,
     /// and the message names the variable without showing the value.
     #[test]
     fn unquotable_values_are_refused() {
         for name in [
             "SERVER_NAME",
-            "RCON_PASSWORD",
             "SERVER_PASSWORD",
             "STEAM_GROUP_ID",
             "STEAM_GROUP_EXCLUSIVE",

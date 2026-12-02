@@ -115,12 +115,15 @@ mod tests {
     }
 
     /// Against a running server, with the same settings it was started with:
-    /// `PORT=27015 RCON_PASSWORD=... MAP=c2m1_highway cargo test live_switch -- --ignored --nocapture`.
+    /// `PORT=27015 RCON_PASSWORD=... MAP=c2m1_highway cargo test live_switch -- --ignored --nocapture`,
+    /// where the password is the `rcon_password` line of `data/left4dead2/cfg/server.cfg`.
     #[tokio::test]
     #[ignore = "needs a running L4D2 server; set PORT, RCON_PASSWORD and MAP"]
     async fn live_switch() {
         let map = std::env::var("MAP").expect("set MAP");
-        let settings = crate::config::Settings::from_env().expect("settings");
+        let mut settings = crate::config::Settings::from_env().expect("settings");
+        // The daemon makes up its own password; the running server has another.
+        settings.rcon_password = std::env::var("RCON_PASSWORD").expect("set RCON_PASSWORD");
         let port = settings.port;
         let (app_state, _control) = AppState::new(settings);
         let (addr, before) = a2s::locate(port).await.expect("no server answered");

@@ -221,7 +221,6 @@ mod tests {
     fn state() -> AppState {
         let settings = Settings::from_lookup(&|name| match name {
             "DATA_DIR" | "OVERLAY_DIR" => Some("/nonexistent".to_string()),
-            "RCON_PASSWORD" => Some("test-password".to_string()),
             _ => None,
         })
         .expect("test settings");
