@@ -299,7 +299,11 @@ enum Outcome {
 /// Print the server configuration on its first boot.
 fn print_startup(app_state: &AppState) {
     let s = &app_state.settings;
-    info!("Starting SRCDS on port {}, map {}", s.port, s.default_map);
+    info!(
+        "Starting SRCDS on port {}, map {}",
+        s.port,
+        crate::config::START_MAP
+    );
     info!("Mode: {}", s.mode.as_str());
     info!(
         "Players: {} (SERVER_MODE={})",

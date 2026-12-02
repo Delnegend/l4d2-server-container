@@ -12,6 +12,10 @@ use tracing::{info, warn};
 
 use crate::log::fail;
 
+/// The map the server starts on. Not configurable: players change maps with
+/// `/change-map`.
+pub const START_MAP: &str = "c1m1_hotel";
+
 /// Example passwords that were published in this project's files. A server
 /// using one of them can be taken over by anyone who has read the repository.
 const PLACEHOLDER_PASSWORDS: &[&str] = &[
@@ -94,8 +98,6 @@ pub struct Settings {
     pub sv_pure: String,
     /// Steam communication port.
     pub steam_port: String,
-    /// Map loaded at startup.
-    pub default_map: String,
     /// Optional client password.
     pub server_password: String,
     /// The server's remote console password, the same one `server.cfg` gets.
@@ -366,7 +368,6 @@ impl fmt::Debug for Settings {
             .field("sv_consistency", &self.sv_consistency)
             .field("sv_pure", &self.sv_pure)
             .field("steam_port", &self.steam_port)
-            .field("default_map", &self.default_map)
             .field("server_password", &"***")
             .field("rcon_password", &"***")
             .field("steam_group_id", &self.steam_group_id)
@@ -473,7 +474,6 @@ impl Settings {
             sv_consistency,
             sv_pure,
             steam_port: var_or("STEAM_PORT", "26901"),
-            default_map: var_or("DEFAULT_MAP", "c1m1_hotel"),
             server_password,
             rcon_password,
             steam_group_id,
@@ -537,7 +537,7 @@ impl Settings {
             "-sport".to_string(),
             self.steam_port.clone(),
             "+map".to_string(),
-            self.default_map.clone(),
+            START_MAP.to_string(),
             "+maxplayers".to_string(),
             self.max_players.clone(),
         ]);
