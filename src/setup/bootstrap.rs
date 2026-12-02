@@ -17,6 +17,7 @@ use tracing::{info, warn};
 use crate::config::Settings;
 use crate::log::fail;
 use crate::net::download::{self, human_size};
+use crate::setup::server_cfg;
 use crate::state::{AppState, Phase};
 
 /// Repository hosting packaged vanilla server releases.
@@ -561,8 +562,8 @@ fn link_overlay_tree(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Link the mod overlay into `addons/`, copy the plugin's first-run settings
-/// and write the administrator list.
+/// Link the mod overlay into `addons/`, write the plugin's first-run settings
+/// and the administrator list.
 fn setup_mods(s: &Settings, game_dir: &Path) -> Result<()> {
     let addons = game_dir.join("addons");
     let overlay_addons = s.overlay_dir.join("left4dead2/addons");
@@ -570,14 +571,12 @@ fn setup_mods(s: &Settings, game_dir: &Path) -> Result<()> {
         link_overlay_tree(&overlay_addons, &addons)?;
     }
 
-    let src = s
-        .overlay_dir
-        .join("left4dead2/cfg/sourcemod/l4dmultislots.cfg");
-    let sm_cfg = game_dir.join("cfg/sourcemod");
-    let dst = sm_cfg.join("l4dmultislots.cfg");
-    if src.is_file() && !dst.exists() {
-        fs::create_dir_all(&sm_cfg)?;
-        fs::copy(&src, &dst)?;
+    let multislots = game_dir.join("cfg/sourcemod/l4dmultislots.cfg");
+    if !multislots.exists() {
+        if let Some(parent) = multislots.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&multislots, server_cfg::L4DMULTISLOTS_CFG)?;
     }
 
     if !s.admin_users.is_empty() {
@@ -619,39 +618,6 @@ fn configure_admins(admin_users: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Replace `${NAME}` with the variable's value; unknown names are left as-is.
-fn render_template(template: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
-    let mut out = String::with_capacity(template.len());
-    let mut rest = template;
-    while let Some(start) = rest.find("${") {
-        let (before, after_start) = rest.split_at(start);
-        out.push_str(before);
-        let after = after_start.strip_prefix("${").unwrap_or_default();
-        let end = after.find('}');
-        let name = end.and_then(|e| after.get(..e));
-        match name {
-            Some(n)
-                if !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') =>
-            {
-                if let Some(v) = lookup(n) {
-                    out.push_str(&v);
-                } else {
-                    out.push_str("${");
-                    out.push_str(n);
-                    out.push('}');
-                }
-                rest = after.get(n.len().saturating_add(1)..).unwrap_or_default();
-            }
-            _ => {
-                out.push_str("${");
-                rest = after;
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
 /// Write a file only its owner can read: `server.cfg` holds the passwords. An
 /// existing file is tightened first, so its old contents are never exposed
 /// while it is rewritten.
@@ -670,7 +636,7 @@ fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     file.write_all(contents)
 }
 
-/// Render server configuration and append persistent overrides.
+/// Write `server.cfg` and append the operator's persistent overrides.
 fn setup_config(s: &Settings, game_dir: &Path) -> Result<(), String> {
     let config_error = |e: std::io::Error| fail(&[format!("Could not write server.cfg: {e:#}")]);
     let cfg_dir = game_dir.join("cfg");
@@ -685,8 +651,8 @@ fn setup_config(s: &Settings, game_dir: &Path) -> Result<(), String> {
             &custom_cfg,
             "// Persistent cvar overrides, appended to the end of server.cfg.\n\
              //\n\
-             // server.cfg is regenerated from /defaults/server.cfg.template on EVERY\n\
-             // container start, so anything edited there is lost on the next restart.\n\
+             // server.cfg is regenerated on EVERY container start, so anything edited\n\
+             // there is lost on the next restart.\n\
              // Whatever is in THIS file is appended to the rendered server.cfg verbatim on\n\
              // every start, so it must not contain `exec`.\n\
              // Put cvars that must survive a restart in THIS file instead - it is never\n\
@@ -699,53 +665,38 @@ fn setup_config(s: &Settings, game_dir: &Path) -> Result<(), String> {
         .map_err(config_error)?;
     }
 
-    info!("Templating server.cfg from /defaults/server.cfg.template...");
-    let template_path = Path::new("/defaults/server.cfg.template");
-    let Ok(template) = fs::read_to_string(template_path) else {
-        return Err(fail(&[format!(
-            "Config template not found at {}",
-            template_path.display()
-        )]));
-    };
-    let mut rendered = render_template(&template, |key| s.template_value(key));
-
-    let mut sources: Vec<PathBuf> = Vec::new();
-    let default_custom = PathBuf::from("/defaults/server_custom.cfg");
-    let non_empty = |p: &Path| fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > 0);
-    if non_empty(&default_custom) {
-        sources.push(default_custom);
-    }
-    if non_empty(&custom_cfg) {
-        sources.push(custom_cfg.clone());
-    }
-    for src in sources {
-        info!("Appending persistent overrides from {}...", src.display());
-        let content = fs::read_to_string(&src).map_err(config_error)?;
+    let mut rendered = server_cfg::server_cfg(s);
+    if fs::metadata(&custom_cfg).is_ok_and(|m| m.is_file() && m.len() > 0) {
+        info!(
+            "Appending persistent overrides from {}...",
+            custom_cfg.display()
+        );
+        let content = fs::read_to_string(&custom_cfg).map_err(config_error)?;
         let _ = write!(
             rendered,
             "\n\n// ---------------------------------------------------------------------\n\
              // {}, verbatim\n\
              // ---------------------------------------------------------------------\n\
              {content}",
-            src.display()
-        );
-    }
-
-    let server_cfg = cfg_dir.join("server.cfg");
-    if let Ok(existing) = fs::read(&server_cfg)
-        && existing != rendered.as_bytes()
-    {
-        warn!(
-            "{} differs from the rendered template, so it is being regenerated and those differences are discarded. Move persistent cvars to {}, which is never overwritten.",
-            server_cfg.display(),
             custom_cfg.display()
         );
     }
-    write_private(&server_cfg, rendered.as_bytes()).map_err(config_error)?;
+
+    let server_cfg_path = cfg_dir.join("server.cfg");
+    if let Ok(existing) = fs::read(&server_cfg_path)
+        && existing != rendered.as_bytes()
+    {
+        warn!(
+            "{} differs from what l4d2d writes, so it is being regenerated and those differences are discarded. Move persistent cvars to {}, which is never overwritten.",
+            server_cfg_path.display(),
+            custom_cfg.display()
+        );
+    }
+    write_private(&server_cfg_path, rendered.as_bytes()).map_err(config_error)?;
 
     if !s.server_password.is_empty() {
         warn!(
-            "SERVER_PASSWORD is set, so clients will be prompted for a password. L4D2 has a long-standing bug where that prompt hangs when sv_allow_lobby_connect_only is 0 (the value used by the template)."
+            "SERVER_PASSWORD is set, so clients will be prompted for a password. L4D2 has a long-standing bug where that prompt hangs when sv_allow_lobby_connect_only is 0 (the value l4d2d writes)."
         );
     }
     Ok(())
@@ -780,16 +731,6 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
-    }
-
-    /// Known variables are substituted and unknown ones preserved.
-    #[test]
-    fn template_substitutes_known_and_keeps_unknown() {
-        let lookup = |k: &str| (k == "A").then(|| "x".to_string());
-        assert_eq!(render_template("a ${A} b ${B} c", lookup), "a x b ${B} c");
-        assert_eq!(render_template("${A}${A}", lookup), "xx");
-        assert_eq!(render_template("$ {A} ${ ${", lookup), "$ {A} ${ ${");
-        assert_eq!(render_template("tail ${A", lookup), "tail ${A");
     }
 
     /// Put the files of a finished install into `dir`.

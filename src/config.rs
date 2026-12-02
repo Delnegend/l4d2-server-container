@@ -366,19 +366,6 @@ impl Settings {
         })
     }
 
-    /// The value `server.cfg.template` gets for `${key}`; `None` for names it
-    /// does not know.
-    pub fn template_value(&self, key: &str) -> Option<String> {
-        Some(match key {
-            "SERVER_NAME" => self.server_name.clone(),
-            "RCON_PASSWORD" => self.rcon_password.clone(),
-            "SERVER_PASSWORD" => self.server_password.clone(),
-            "STEAM_GROUP_ID" => self.steam_group_id.clone(),
-            "STEAM_GROUP_EXCLUSIVE" => self.steam_group_exclusive.clone(),
-            _ => return None,
-        })
-    }
-
     /// `EXTRA_ARGS` with passwords hidden, for logs.
     pub fn masked_extra_args(&self) -> String {
         mask_secret_args(&self.extra_args)
@@ -596,11 +583,6 @@ mod tests {
                 .all(|c| c.is_ascii_alphanumeric())
         );
         assert_ne!(first.rcon_password, second.rcon_password);
-        // The server.cfg template gets the same password the bot uses.
-        assert_eq!(
-            first.template_value("RCON_PASSWORD").as_deref(),
-            Some(first.rcon_password.as_str())
-        );
         // An old RCON_PASSWORD in the environment is ignored.
         let ignored = load(&[("RCON_PASSWORD", "chosen")]).unwrap();
         assert_ne!(ignored.rcon_password, "chosen");

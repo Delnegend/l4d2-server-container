@@ -10,7 +10,7 @@
 #   daemon   - compiles l4d2d, the Rust init that installs, supervises and
 #              exposes the server over Discord (source in src/)
 #   mods     - stages the 8-player mod overlay independently for cache efficiency
-#   server   - FROM base, adds the overlay, l4d2d and the config (the published image)
+#   server   - FROM base, adds the overlay and l4d2d (the published image)
 #   podman build -t l4d2:latest .
 #
 # Docs: docs/architecture.md, docs/configuration.md, docs/eight-players.md,
@@ -169,9 +169,6 @@ RUN set -eux; \
         "${sm}/gamedata/l4d2_block_no_steam_logon.txt"; \
     rm -rf /tmp/bnsl /tmp/bnsl.zip
 
-
-COPY assets/l4dmultislots.cfg /opt/l4d2-overlay/left4dead2/cfg/sourcemod/l4dmultislots.cfg
-
 # ===========================================================================
 # server - base + 8-player mod overlay + l4d2d (the published image)
 # ===========================================================================
@@ -182,10 +179,9 @@ ARG SERVER_VERSION
 LABEL description="Left 4 Dead 2 Dedicated Server with SourceMod/MetaMod, l4dtoolz and 8 player slots"
 LABEL org.opencontainers.image.version="${SERVER_VERSION}"
 
-# The overlay changes rarely and the daemon often, so the daemon goes last.
+# The overlay changes rarely and the daemon often, so the daemon goes last and
+# a rebuild only replaces the small final layer.
 COPY --from=mods --chown=steam:steam /opt/l4d2-overlay /opt/l4d2-overlay
-COPY assets/server.cfg.template /defaults/server.cfg.template
-COPY assets/server_custom.cfg /defaults/server_custom.cfg
 COPY --from=daemon /l4d2d /usr/local/bin/l4d2d
 
 USER steam
