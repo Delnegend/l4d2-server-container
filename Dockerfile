@@ -2,7 +2,7 @@
 #
 # Lean multi-stage build for Left 4 Dead 2 Dedicated Server.
 # Server files are downloaded into /data on container startup from GitHub release
-# assets (vanilla-<version>), keeping the image lean (~150 MB).
+# assets (vanilla-<version>), keeping the image lean.
 #
 # Stages, in the order they layer:
 #

@@ -1,25 +1,44 @@
 # Deployment & Operations
 
+The server runs from one published image plus a `data/` folder. The image holds
+no game files: on first start the container downloads them (about 10 GB once
+unpacked) into `data/`.
+
+| Step | What happens |
+|---|---|
+| 1. First start | The container finds the newest packaged game release on GitHub, downloads it in parts, checks the checksums, and unpacks it into `data/`. The log shows a progress bar per part. |
+| 2. Every later start | It checks GitHub again. If the game files are current, it moves on. If a newer release exists, it updates them first. |
+| 3. Ready | The game server starts and logs `Self-check OK: server answers A2S queries`. |
+
 ## Run with Podman Compose or Docker Compose
 
-Download the configuration and start the server:
+`compose.yml` uses `userns_mode: keep-id`, a Podman setting, and the project's
+own `just` commands default to Podman. Examples below use `podman compose`.
 
-```bash
-# 1. Download compose configuration
-curl -fsSL https://raw.githubusercontent.com/Delnegend/l4d2-server-container/main/compose.yml -o compose.yml
+1. Download the compose file:
 
-# 2. Start the server
-podman compose up -d
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/Delnegend/l4d2-server-container/main/compose.yml -o compose.yml
+   ```
 
-# 3. View startup logs
-podman compose logs -f
-```
+2. Start the server:
 
-Look for `Self-check OK: server answers A2S queries` in the container log to confirm public discoverability.
+   ```bash
+   podman compose up -d
+   ```
 
-The server checks GitHub releases at startup. If GitHub reports a rate limit,
-pass a read-only `GITHUB_TOKEN` environment variable to the container to
-authenticate the release lookup. Keep the token out of version-controlled files.
+3. Watch the startup log:
+
+   ```bash
+   podman compose logs -f
+   ```
+
+Settings go in a `.env` file next to `compose.yml`; see
+[configuration.md](configuration.md). The file is optional.
+
+Done when the log shows `Self-check OK: server answers A2S queries`: the server
+is discoverable. If it shows `SELF-CHECK FAILED` instead, see
+[troubleshooting.md](troubleshooting.md#the-server-is-not-showing-up).
 
 ## Run with Container CLI
 
@@ -33,6 +52,23 @@ podman run -d --name l4d2-server \
   ghcr.io/delnegend/l4d2-server-container:latest
 ```
 
+- The image also exposes UDP `26901` (`STEAM_PORT`, the Steam communication
+  port). Forward it as well if you use port mappings.
+- With rootless Podman, add `--userns=keep-id --user 1000:1000` (what
+  `compose.yml` sets) so `./data` is writable by the container user.
+
+## GitHub access and rate limits
+
+The server asks GitHub for the newest game release on every start. If GitHub
+reports a rate limit, add a read-only `GITHUB_TOKEN` to `.env` (compose passes
+the whole file to the container). Keep the token out of version-controlled
+files; `.env` is already in `.gitignore`.
+
+| Situation | Result |
+|---|---|
+| GitHub unreachable, game files already in `data/` | Warning in the log, starts on the files it has. |
+| GitHub unreachable, `data/` empty | Refuses to start. Fix the network and restart. |
+
 ## Logs & Verification
 
 Monitor server status, Steam connection, and player slots:
@@ -41,11 +77,21 @@ Monitor server status, Steam connection, and player slots:
 podman compose logs -f
 ```
 
+What to look for: see [troubleshooting.md](troubleshooting.md#reading-the-boot-log).
+
 ## Upgrades
 
-Pull the latest container image and restart the service:
+There are two separate things to update, and they update differently.
+
+| What | How | Needs |
+|---|---|---|
+| The image (the program, mods, config template) | `podman compose pull`, then `podman compose up -d` | A new image release |
+| The game files | Restart the container. The next start installs any newer game release. | Nothing |
 
 ```bash
 podman compose pull
 podman compose up -d
 ```
+
+There is no setting that holds the game back to an older build; see
+[maintenance.md](maintenance.md#updating-the-game).

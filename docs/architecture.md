@@ -1,12 +1,16 @@
 # Architecture
 
-How the image is built, how the install lands on the volume, and what each layer
-costs. For configuration see [configuration.md](configuration.md); for the
-4-survivor cap see [eight-players.md](eight-players.md).
+The image is small: Debian, the 32-bit libraries the game needs, the `l4d2d` daemon and the mod files. The ~10 GB game is **not** in it: `l4d2d` downloads the game into the `/data` volume on first start. For settings see [configuration.md](configuration.md); for the 4-survivor cap see [eight-players.md](eight-players.md).
+
+| Question | Answer |
+|---|---|
+| What is published? | The `server` stage: vanilla plus the mod overlay (8 players by default). |
+| Where are the game files? | In `/data`, the volume. Downloaded once, updated at start when a newer release exists. |
+| What runs as PID 1? | `l4d2d`, a Rust program built from `src/` (see [Runtime](#runtime)). |
 
 ## The build graph
 
-Lean multi-stage build decoupling server runtime from game files, heavily optimized for Docker layer caching.
+Five stages, so that a change in one place rebuilds as little as possible.
 
 ```mermaid
 graph TD
@@ -16,150 +20,140 @@ graph TD
     vanilla --> server
 ```
 
-| Stage | Published? | What it adds |
+| Stage | Published? | What it does |
 |---|---|---|
-| `base` | no | 32-bit runtime libraries and the `steam` user. |
-| `daemon` | no | Compiles `l4d2d` from `src/`, the Rust program that is the container's main process. Only the binary is copied out. |
-| `mods` | no | Stages the 8-player mod overlay (MetaMod, SourceMod 1.12, l4dtoolz, Left 4 DHooks, 5+ plugins, No-Steam-logon bypass) at `/opt/l4d2-overlay`. |
-| `vanilla` | no | Inherits from `base`, adds `l4d2d` and the configuration template (clean 4-player server). Deployable via `--target vanilla`. |
-| `server` | **yes** | Inherits from `vanilla`, adds the staged mod overlay from `mods` and `server_custom.cfg` (published default 8-player server). |
+| `base` | no | Installs the 32-bit runtime libraries and creates the `steam` user (UID 1000). No curl, zstd or python3: `l4d2d` downloads, checks and unpacks files itself. |
+| `daemon` | no | Compiles `l4d2d` from `src/` with cargo caches mounted. Only the binary is copied out. |
+| `mods` | no | Stages the mod overlay at `/opt/l4d2-overlay` (contents below). |
+| `vanilla` | no | `base` plus `l4d2d` plus `server.cfg.template`: a clean 4-player server. Build it with `--target vanilla`. |
+| `server` | **yes** | `vanilla` plus the overlay from `mods` plus `server_custom.cfg`. Built when you give no `--target`. |
 
-Building `--target vanilla` produces a pure unmodded 4-player server. Building without `--target` builds `server`, which is the published default 8-player image.
+What the `mods` stage puts in the overlay:
 
-### Decoupled server files
+- MetaMod:Source and SourceMod (1.12 branch). `nextmap.smx` is moved to `plugins/disabled/`, and MetaMod's `linux64/` folder is removed (the engine is 32-bit, so that module only causes a harmless `Unable to load plugin "addons/metamod/bin/linux64/server"` message).
+- l4dtoolz, which lifts the player cap.
+- Five plugins: `left4dhooks`, `l4dmultislots`, `l4d_unreservelobby`, `l4d_CreateSurvivorBot` and `l4d2_block_no_steam_logon` (the No-Steam-logon bypass).
+- `l4dmultislots.cfg`.
 
-Decoupling the ~10 GB game install from the container image reduces image size from 10.3 GB to ~463 MB (~150 MB compressed) and cuts image build time from 15 minutes to ~30 seconds. Official server files are packaged into `vanilla-<version>` release archives and downloaded to `/data` on startup.
+Cache behaviour:
 
-Docker layer caching is optimized by separating concerns into independent stages:
-- **`base`**: Installs the 32-bit runtime libraries. Downloading, checksumming and unpacking releases is built into `l4d2d`, so no curl, zstd or python3.
-- **`daemon`**: Compiles `l4d2d` with cargo caches mounted, so a daemon change rebuilds only that crate.
-- **`mods`**: Stages all plugins independently. Rebuilding after a config change takes under a second because neither `base` nor `mods` needs to re-run.
+- A change in `src/` rebuilds only `daemon` and the stages after it. `mods` stays cached.
+- A change in `assets/` rebuilds only the stages that copy it.
+- `.dockerignore` is an allow-list (`Cargo.toml`, `Cargo.lock`, `src/`, `assets/`), so other files never enter the build context.
 
-### The mod overlay
+## The mod overlay
 
-Our `addons/` and `cfg/` are staged in the image at `/opt/l4d2-overlay`, mirroring the `left4dead2/` layout. When the server boots (and `SERVER_MODE` is not `vanilla`), the entrypoint links the mod stack into the server directory:
+The overlay mirrors the `left4dead2/` layout under `/opt/l4d2-overlay`. At every start, `l4d2d` links it into the volume according to `SERVER_MODE`:
 
-| Directory | Rule | Why |
+| `SERVER_MODE` | Players | What gets linked into `addons/` |
 |---|---|---|
-| `addons/` | linked from image overlay | MetaMod, SourceMod, l4dtoolz and the 5+ plugins are ours. When `SERVER_MODE=vanilla`, these links are removed so the server is 100% vanilla. |
-| `cfg/` | **no-clobber** | `server_custom.cfg`, `sourcemod.cfg` and `l4dmultislots.cfg` are yours. A seed that only fills in what is missing cannot overwrite a tuned file. |
+| `8players` (default) | 8 | The whole overlay. |
+| `sourcemod` | 4 | The overlay without l4dtoolz, `l4dmultislots`, `l4d_CreateSurvivorBot`, `l4d_unreservelobby` and their gamedata and phrase files. |
+| `vanilla` | 4 | Nothing. Overlay links left from an earlier run are removed. |
 
-### Layer sizes (measured)
+The linking works file by file (real folders, symlinked files), so your own files can sit beside the mod files. Files in `cfg/` are handled differently:
 
-| Image | Size | Adds |
+| File | Rule |
+|---|---|
+| `cfg/sourcemod/l4dmultislots.cfg` | `8players` only. Copied from the overlay only if missing, so your edits survive. |
+| `cfg/server_custom.cfg` | Created empty (with comments) if missing, never overwritten. |
+| `cfg/server.cfg` | Regenerated at every start. See [configuration.md](configuration.md#config-file-precedence). |
+
+## Where the game files come from
+
+The game is packaged on GitHub, then downloaded by `l4d2d` on the owner's machine.
+
+1. The `Upstream Vanilla Release` workflow (`.github/workflows/vanilla.yml`) runs daily at 03:00 UTC. `scripts/check-vanilla.py` compares Steam's public build ID with the existing `vanilla-*` releases.
+2. If there is a new build, `scripts/package-vanilla.sh` downloads both depots with DepotDownloader (Steam's depot download tool), compresses them with zstd level 3 and publishes a `vanilla-<version>` release. Assets over 2 GiB are split into parts, and `sha256sums.txt` is added.
+3. At every start, `l4d2d` asks GitHub for the newest `vanilla-*` release of `Delnegend/l4d2-server-container`. If the volume already holds that version it does nothing.
+4. Otherwise it downloads the parts into `/data/.download`, checks the SHA-256 sums and unpacks into `/data`.
+5. If GitHub cannot be reached and an install exists, it keeps the installed version. With no install it stops with an error.
+
+Two marker files protect the volume:
+
+| File in `/data` | Meaning |
+|---|---|
+| `.installing` | Exists only while unpacking. If it is still there at the next start, the install is treated as broken and redone. |
+| `.vanilla_version` | The installed release tag, such as `vanilla-2.2.4.3`. |
+
+The packaging script downloads two Steam depots, launcher first because it is small, so a stale pin fails in seconds:
+
+| Depot | Files | What it is |
 |---|---|---|
-| `server` | ~10.5 GB | 81 MB Debian + 130 MB 32-bit runtime libraries + 9.82 GB baked game install + 209 MB mod overlay |
-
-`linux64/` is removed from the MetaMod modules: the engine is a 32-bit build, and
-the 64-bit module only produces dlopen noise
-(`Unable to load plugin "addons/metamod/bin/linux64/server"`, which is expected).
-
-## Compression
-
-The published image is pushed with **zstd level 4**
-(`outputs: type=image,compression=zstd,compression-level=4`), which is the
-setting that matters: it is the registry blobs that consumers download. The
-`just push` recipe passes the same two flags to `podman push`.
-
-This only affects the push. Layers in podman's local overlay store keep the
-container's own default format, so `podman images` reports a local size that is
-not the same thing as the transferred size.
-
-Anything that pulls the image needs a runtime that understands zstd layers:
-containerd 1.7+, Docker 20.10+, podman 3+. If that ever stops being true, the
-fallback is `compression=gzip` in the workflow and
-`L4D2_COMPRESSION=gzip just push`.
-
-## The download
-
-DepotDownloader 3.4.0 handles Valve's `freetodownload` flow anonymously in the `fetch` stage:
-
-| Depot | Files | What it is | Pinned by |
-|---|---|---|---|
-| `222863` | 674 | the launcher: `srcds_run`, `srcds_linux` | `LAUNCHER_MANIFEST` |
-| `222861` | 116 977 | the game: `left4dead2/`, `bin/`, `platform/` | `GAME_MANIFEST` |
-
-DepotDownloader takes a single `-depot` per run, so the two write disjoint
-paths in sequence. The launcher goes first because it is small and finishes in
-seconds, which turns a stale pin into an immediate failure rather than one
-discovered ten minutes later.
-
-`MAX_DOWNLOADS` (default 16) is DepotDownloader's `-max-downloads`: how many
-manifest chunks are fetched concurrently. The tool's own default is 8.
+| `222863` | 674 | The launcher: `srcds_run`, `srcds_linux`. |
+| `222861` | 116 977 | The game: `left4dead2/`, `bin/`, `platform/`. |
 
 ## Build arguments
 
+Defaults live as `ARG` lines in the `Dockerfile`; override one with `--build-arg NAME=value`. The Value column of the rows in these two tables is rewritten by `scripts/apply-bump.py`, so keep each row on one line with the value in backticks.
+
+Used by the build:
+
 | Argument | Default | Effect |
 |---|---|---|
-| `GAME_MANIFEST` | `48279775…` | Depot 222861 manifest: the game, 116 977 files, ~9.5 GB. What the entrypoint downloads on the first start of a volume, and the single value that decides whether it downloads at all. Override per deployment with `GAME_MANIFEST` in `.env`. |
-| `LAUNCHER_MANIFEST` | `60794337…` | Depot 222863 manifest: 674 files, `srcds_run` and `srcds_linux`. Steam versions this depot independently of the game one, so it needs its own pin; pinning only `GAME_MANIFEST` would leave the server binary unpinned. |
-| `APP_ID` | `222860` | Steam app the dedicated server is published under. |
-| `GAME_DEPOT` | `222861` | The linux dedicated server depot. |
-| `LAUNCHER_DEPOT` | `222863` | The launcher depot. The SDK depot is never selected: `-os linux` does not pick it. |
-| `MAX_DOWNLOADS` | `16` | Concurrent depot chunks. Higher saturates a faster uplink. |
+| `DEBIAN_IMAGE` | `debian:trixie-slim` | Base distribution. |
+| `RUST_IMAGE` | `docker.io/library/rust:1.100-slim-trixie` | Compiler image for the `daemon` stage. Same Debian release as `DEBIAN_IMAGE`, so the binary links against the same glibc. |
+| `SERVER_VERSION` | `dev` | Stamped as the `org.opencontainers.image.version` label. |
 | `SOURCEMOD_BRANCH` | `1.12` | AlliedModders release branch for **both** MetaMod:Source and SourceMod. |
 | `L4DTOOLZ_VERSION` / `L4DTOOLZ_BUILD` | `2.5.1` / `2155` | Which l4dtoolz release goes into the overlay. |
-| `LEFT4DHOOKS_SHA256` | `1536aac3…` | Checksum the vendored `assets/left4dhooks.zip` against. The build fails if it does not match. |
-| `L4D_PLUGINS_REF` | `62bef0f6…` | Commit of [fbef0102/L4D1_2-Plugins](https://github.com/fbef0102/L4D1_2-Plugins) the 5+ plugins are fetched from, so a rebuild gets the same bytes. |
-| `BLOCK_LOGON_RELEASE` / `BLOCK_LOGON_ASSET` | `release-…` / `modified…` | Which [blueblur0730/modified-plugins](https://github.com/blueblur0730/modified-plugins) release the No-Steam-logon bypass comes from, and which SourceMod-1.12 asset the build unpacks. |
-| `DEPOT_DOWNLOADER_VERSION` | `3.4.0` | DepotDownloader release to ship in the image. |
-| `SERVER_VERSION` | `dev` | Stamped as `org.opencontainers.image.version`. |
-| `DEBIAN_IMAGE` | `debian:trixie-slim` | Base distribution. |
+| `LEFT4DHOOKS_SHA256` | `1536aac3…` | Checksum for the vendored `assets/left4dhooks.zip`. The build fails if it does not match. |
+| `L4D_PLUGINS_REF` | `62bef0f6…` | Commit of [fbef0102/L4D1_2-Plugins](https://github.com/fbef0102/L4D1_2-Plugins) the plugin sources are fetched from, so a rebuild gets the same bytes. |
+| `L4D_PLUGINS_REPO` | `https://raw.githubusercontent.com/fbef0102/L4D1_2-Plugins` | Where those sources are fetched from. |
+| `BLOCK_LOGON_RELEASE` / `BLOCK_LOGON_ASSET` | `release-…` / `modified…` | Which [blueblur0730/modified-plugins](https://github.com/blueblur0730/modified-plugins) release the No-Steam-logon bypass comes from, and which SourceMod 1.12 zip is unpacked. |
 
-`SOURCEMOD_BRANCH=1.12` is sourcemod.net's **stable** channel; its dev channel
-is 1.13, and the 1.11 line is kept as a legacy branch. It is also what the
-5+/8-player plugins are compiled against; see
-[eight-players.md](eight-players.md).
+Notes:
 
-`GAME_MANIFEST`, `LAUNCHER_MANIFEST`, `L4DTOOLZ_VERSION`, `L4DTOOLZ_BUILD`,
-`L4D_PLUGINS_REF`, `BLOCK_LOGON_RELEASE` and `BLOCK_LOGON_ASSET` are the seven
-the update workflow rewrites; see
-[maintenance.md](maintenance.md#automated-update-checks).
+- `SOURCEMOD_BRANCH=1.12` is sourcemod.net's **stable** channel (dev is 1.13, 1.11 is legacy). The 5+/8-player plugins are compiled against it; see [eight-players.md](eight-players.md).
+- Five pins are rewritten by the update workflow: `L4DTOOLZ_VERSION`, `L4DTOOLZ_BUILD`, `L4D_PLUGINS_REF`, `BLOCK_LOGON_RELEASE` and `BLOCK_LOGON_ASSET`. See [maintenance.md](maintenance.md#automated-update-checks).
+
+## Compression
+
+The published image is pushed with **zstd level 4**, because registry blobs are what consumers download. `just push` passes `--compression-format zstd --compression-level 4` to `podman push`.
+
+- Only the push is affected. Layers in podman's local store keep their own format, so `podman images` shows a size that is not the transfer size.
+- Pulling needs a runtime that understands zstd layers: containerd 1.7+, Docker 20.10+ or podman 3+.
+- To fall back to gzip, set `L4D2_COMPRESSION=gzip just push` (and `compression=gzip` in the publish workflow).
 
 ## The install and the volume
 
-The game install is baked into `/opt/l4d2` in the image. `/data` is the volume
-and working directory. On startup, `mirror_tree` creates shallow symlinks to the
-image files:
+`/data` is the volume and the working directory. It holds the whole game install plus your own files, about 10 GB in total:
 
 ```text
-/data/                          mirrored from /opt/l4d2 via symlinks
-├── srcds_run                  -> /opt/l4d2/srcds_run
-├── bin/                       -> /opt/l4d2/bin
+/data/
+├── srcds_run                  game launcher (from the vanilla release)
+├── bin/                       engine libraries (from the vanilla release)
 ├── left4dead2/
-│   ├── cfg/                   yours, real directory on volume
-│   ├── addons/                yours + mod overlay symlinks
-│   ├── maps/                  drop workshop maps here
+│   ├── cfg/                   server.cfg (regenerated), server_custom.cfg (yours)
+│   ├── addons/                your addons + symlinks into /opt/l4d2-overlay
+│   ├── maps/                  maps
 │   └── scripts/               custom campaign definitions
-└── console.log                the server log
+├── console.log                the server log
+├── .vanilla_version           installed release tag
+└── .installing, .download/    only during an install or update
 ```
-
-This keeps the host volume small (~50 MB) while allowing full customization of configs, maps, and addons.
 
 ### One engine quirk worth knowing
 
-The engine resolves `exec` (as in `exec somefile.cfg`) against the **install
-root**: the directory holding the `srcds_run` binary. `server.cfg.template` does
-not use `exec` anyway, so nothing changes; see
-[configuration.md](configuration.md#config-file-precedence).
+The engine resolves `exec` (as in `exec somefile.cfg`) against the **install root**: the folder holding `srcds_run`. `server.cfg.template` does not use `exec`, and `l4d2d` appends `server_custom.cfg` to `server.cfg` instead, so nothing relies on it. See [configuration.md](configuration.md#config-file-precedence).
+
 ## Runtime
 
-`l4d2d` (source in `src/`) is the container's main process (PID 1). It runs
-as the unprivileged `steam` user (UID 1000), which owns `/data`, and does three
-jobs:
+`l4d2d` (source in `src/`) is the container's main process (PID 1). It runs as the unprivileged `steam` user (UID 1000), which owns `/data`.
 
 | Job | What happens |
 |---|---|
-| Setup, once per container start | Validates the environment, installs or updates the server files from the `vanilla-*` release, links the mod overlay, writes admins and `server.cfg`, links `steamclient.so` into `~/.steam/sdk32`. |
-| Supervision | Starts `srcds_run -norestart` (which `exec`s `srcds_linux`) in its own process group, with a pipe on its console. Restarts it 10s after a crash; gives up and exits after 5 crashes in 10 minutes so the container restart policy takes over. Reaps orphaned processes, which PID 1 must do. |
-| Status and control | Queries the server with A2S (the server-browser protocol) every 15s for map and player count. Runs the optional Discord bot; see [discord.md](discord.md). |
+| Setup, once per container start | Checks the environment, installs or updates the server files (see above), creates the `cfg`, `addons`, `maps` and `scripts` folders, links `bin/steamclient.so` into `~/.steam/sdk32`, links the mod overlay, writes admins and `server.cfg`. |
+| Supervision | Starts `srcds_run -norestart` (which runs `srcds_linux`) in its own process group, with a pipe on its console. Restarts it 10 s after a crash; after 5 crashes within 10 minutes it exits so the container restart policy takes over. Also reaps orphaned processes, which PID 1 must do. |
+| Status and control | Asks the server over A2S (the server-browser protocol) for map and player count every 15 s. At start it retries a visibility self-check for up to 120 s (12 tries, 10 s apart). Runs the optional Discord bot; see [discord.md](discord.md). |
 
-Stopping: on SIGTERM (`podman stop`, `compose down`) it types `quit` on the
-server console, then sends SIGTERM to the process group after 5s, then SIGKILL
-after another 5s. `compose.yml` sets `stop_grace_period: 20s` so the runtime
-does not cut that short.
+Start order: read settings, start the Discord bot (if `DISCORD_TOKEN` is set), run setup, read the map names, then supervise the engine.
 
-Under Kubernetes the `data` volume must be writable by UID 1000; the reference
-deployment uses `userns_mode: keep-id` with `user: 1000:1000`.
+How it stops, on SIGTERM (`podman stop`, `compose down`):
 
-Verified against L4D2 depot manifest `4827977561765481436`.
+1. Types `quit` on the server console.
+2. After 5 s, sends SIGTERM to the process group.
+3. After another 5 s, sends SIGKILL.
+
+A second stop signal exits `l4d2d` at once. `compose.yml` sets `stop_grace_period: 20s` so the runtime does not cut the sequence short.
+
+The `data` volume must be writable by UID 1000. The reference `compose.yml` uses `userns_mode: keep-id` with `user: "1000:1000"`.

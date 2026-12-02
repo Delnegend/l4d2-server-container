@@ -1,144 +1,174 @@
 # Configuration
 
-Two layers: environment variables, and config files on the volume. The
-environment is the source of truth for the *rendered* `server.cfg`; the volume's
-`server_custom.cfg` is the source of truth for everything the environment does
-not cover.
+Put common settings in `.env`. Put any other game setting (a "cvar", a console
+variable) in `data/left4dead2/cfg/server_custom.cfg`. Never edit `server.cfg`.
+
+| File | Use it for | You edit it? |
+|---|---|---|
+| `.env` (copy of `.env.example`) | The variables below | Yes |
+| `data/left4dead2/cfg/server_custom.cfg` | Any other cvar | Yes. Created on first start, never overwritten. |
+| `data/left4dead2/cfg/server.cfg` | What the engine actually reads | No. Rewritten on every start. |
 
 ## Environment variables
 
-Copy `.env.example` to `.env` and edit it. Compose passes each of these through.
+Compose passes the variables listed in `compose.yml`, plus everything else in
+`.env`. A variable that is not in these tables is ignored.
 
-| Variable | Default | Renders / does |
+### Server
+
+| Variable | Default | What it does |
 |---|---|---|
-| `GAME_MANIFEST` | the image's `ARG` | Steam depot manifest id to install. Empty uses the version baked into the image; see [maintenance.md](maintenance.md#updating-the-game). |
-| `SERVER_MODE` | `8players` | Mode: `8players` (default 8-player co-op), `sourcemod` (4-player with admin tools), or `vanilla` (pure 4-player). |
-| `PORT` | `27015` | `-port` |
-| `STEAM_PORT` | `26901` | `-sport` |
-| `SERVER_NAME` | `Left 4 Dead 2 Dedicated Server` | `hostname` |
-| `RCON_PASSWORD` | random, new on every start | `rcon_password`. When unset, `l4d2d` makes up a 24-character password for that run and logs one line saying so; the Discord map switcher uses it automatically. Set it only if you want to use the remote console from outside. An empty value, or one with a double quote or line break, stops the server from starting. The example passwords from older versions of this project (`ChangeMeRcon123`, `ChangeThisRconPassword123`, `ChangeThisRcon123`) are accepted but logged as a warning: change them. |
-| `SERVER_PASSWORD` | `""` | `sv_password`. Leave empty; see below. |
-| `DEFAULT_MAP` | `c1m1_hotel` | `+map` |
-| `STEAM_GROUP_ID` | `""` | `sv_steamgroup`. Numeric ID, **not** the group URL. Empty disables group advertising. |
+| `SERVER_MODE` | `8players` | `8players`, `sourcemod` or `vanilla` (see the next table). Anything else stops the start. |
+| `PORT` | `27015` | Game port (`-port`). Must be 1 to 65535. |
+| `STEAM_PORT` | `26901` | Steam port (`-sport`). |
+| `SERVER_NAME` | `Left 4 Dead 2 Dedicated Server` | `hostname`, the name in the server list. |
+| `SERVER_PASSWORD` | `""` | `sv_password`. Leave empty (see below). |
+| `STEAM_GROUP_ID` | `""` | `sv_steamgroup`. The numeric ID, **not** the group URL. Empty turns group listing off. |
 | `STEAM_GROUP_EXCLUSIVE` | `0` | `sv_steamgroup_exclusive`. `1` hides the server until a player joins it from a lobby. |
-| `SV_CONSISTENCY` | `0` | `sv_consistency`: `0` or `1`. Must stay `0` for more than four survivors. |
-| `SV_PURE` | `0` | `sv_pure`: `-1`, `0`, `1` or `2`. |
-| `ADMIN_USERS` | `""` | Comma-separated SteamIDs granted root admin in SourceMod (e.g. `STEAM_1:0:12345678, 76561198012345678`). |
-| `EXTRA_ARGS` | `""` | Appended to the `srcds_run` command line. Certain flags are rejected at startup; see [troubleshooting.md](troubleshooting.md#rejected-flags). |
-| `DISCORD_TOKEN` | `""` | Bot token for the Discord control bot. Empty turns the bot off. See [discord.md](discord.md). |
-| `DISCORD_ALLOWED_USERS` | `""` | Comma-separated Discord user IDs allowed to use the bot. Empty means nobody. |
-| `DISCORD_GUILD_ID` | `""` | Discord server ID that gets its own instant copy of the slash commands. Empty: they work in every server the bot is in. DMs with the bot work either way. |
-| `MAPS_MAX_TOTAL_MB` | `10240` | The most all custom maps together may take up (10 GB by default), counted from the `.vpk` files in `addons/` and not from the image's own mod files. `/download-map` refuses what would not fit. There is no limit per map. |
-| `RUST_LOG` | `""` | How much `l4d2d` logs, in the [`tracing` filter format](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html). Empty (or invalid) keeps the default, `warn,l4d2d=info`: this program at `info`, libraries at `warn`. `error` is quiet, `info` also shows the Discord library's connection lines. Does not affect the game server's own output. |
+| `ADMIN_USERS` | `""` | SteamIDs that get SourceMod admin. See [Admin users](#admin-users). |
+| `EXTRA_ARGS` | `""` | Added to the end of the `srcds_run` command line. See [Rejected flags](#rejected-flags-in-extra_args). |
 
-Text values that end up inside `server.cfg` (`SERVER_NAME`, `RCON_PASSWORD`,
-`SERVER_PASSWORD`, `STEAM_GROUP_ID`, `STEAM_GROUP_EXCLUSIVE`) must not contain a
-double quote or a line break; the server refuses to start and names the
-variable. `server.cfg` is written readable by its owner only, since it holds the
-passwords. `PORT` must be 1 to 65535. In `EXTRA_ARGS`, the checks for the
-rejected flags look at the arguments after quotes are removed, and the value
-after `+rcon_password` or `+sv_password` is hidden (`***`) wherever
-`l4d2d` logs the arguments.
+### Discord bot
 
-### Admin users
+| Variable | Default | What it does |
+|---|---|---|
+| `DISCORD_TOKEN` | `""` | Bot token. Empty turns the bot off. Setup: [discord.md](discord.md). |
+| `DISCORD_ALLOWED_USERS` | `""` | Discord user IDs allowed to use the bot, separated by commas. Empty means nobody. A value that is not a number stops the start. |
+| `DISCORD_GUILD_ID` | `""` | One Discord server that gets the slash commands instantly. Empty: every server the bot is in. DMs work either way. |
+| `MAPS_MAX_TOTAL_MB` | `10240` | Most all custom maps together may take up (10 GB). Counts the `.vpk` files in `addons/`. `/download-map` refuses what does not fit. No per-map limit. Must be a whole number above 0. |
 
-`ADMIN_USERS` populates `addons/sourcemod/configs/admins_simple.ini` on startup:
-- Supports Steam2 (`STEAM_1:0:12345678`), Steam64 (`76561198012345678`), and Steam3 (`[U:1:12345678]`).
-- Grants full root admin access (`99:z`) by default.
-- Custom flags can be passed per user with `@flags` (e.g. `STEAM_1:0:12345678@bce`).
-- When running in `vanilla` mode, admin setup is skipped since SourceMod is not loaded.
+### Other
 
-**Player count is governed by the mode.** The image launches with `+maxplayers 8` in `8players` mode, or `+maxplayers 4` in `sourcemod` and `vanilla` modes; see [eight-players.md](eight-players.md).
+| Variable | Default | What it does |
+|---|---|---|
+| `RUST_LOG` | `""` | How much `l4d2d` (this container's own program) logs, in the [`tracing` filter format](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html). Empty or invalid keeps `warn,l4d2d=info`. `error` is quiet. Does not affect the game's own output. |
+| `GITHUB_TOKEN` | unset | Optional. Sent with the start-up check for a new game release. Not in `.env.example`. Hidden from the game process. |
+| `MAX_PLAYERS` | `8` or `4` by mode | Passed as `+maxplayers`. The engine overrides it ([eight-players.md](eight-players.md)). Do not set. |
+| `L4D2_IMAGE` | `ghcr.io/delnegend/l4d2-server-container:latest` | Read by `compose.yml` only, to pick the image. Not passed to the container. |
+| `DATA_DIR`, `OVERLAY_DIR` | `/data`, `/opt/l4d2-overlay` | Paths inside the container. Do not set. |
 
-> **`SERVER_PASSWORD` is best left empty.** L4D2 has a long-standing bug where
-> the password prompt hangs when `sv_allow_lobby_connect_only` is `0`, which is
-> what the template sets. `l4d2d` logs a note when it is non-empty.
+Removed settings, ignored if still in your `.env`: `DEFAULT_MAP`,
+`RCON_PASSWORD`, `SV_CONSISTENCY`, `SV_PURE`, `MAPS_MAX_SIZE_MB`,
+`BLOCK_NO_STEAM_LOGON`, `GAME_MANIFEST`. See [Fixed settings](#fixed-settings-not-variables) for what replaced them.
 
-`GAME_MANIFEST` is the build-time pin that specifies the game depot manifest.
-Leaving it empty in `.env` leaves the image's baked version in force.
+### Value rules
+
+- `SERVER_NAME`, `SERVER_PASSWORD`, `STEAM_GROUP_ID` and
+  `STEAM_GROUP_EXCLUSIVE` must not contain a double quote or a line break. The
+  server refuses to start and names the variable.
+- `server.cfg` is readable by its owner only, since it holds passwords.
+
+### Server modes
+
+| `SERVER_MODE` | Players | Mods loaded |
+|---|---|---|
+| `8players` | 8 (`+maxplayers 8`) | MetaMod, SourceMod, l4dtoolz, the 5+ survivor plugins, Left 4 DHooks, the No-Steam-logon plugin |
+| `sourcemod` | 4 | MetaMod, SourceMod, Left 4 DHooks, the No-Steam-logon plugin. No l4dtoolz and no 5+ plugins. |
+| `vanilla` | 4 | None. The image's mod links are removed. |
+
+The No-Steam-logon plugin (it bypasses "No Steam logon" drops) always loads in
+`8players` and `sourcemod`. There is no switch for it.
+
+## Fixed settings (not variables)
+
+| Setting | Value | To change it |
+|---|---|---|
+| Start map | `c1m1_hotel` | Use `/change-map` once the server is up. |
+| `rcon_password` | Random, 24 characters, new at every start | Cannot. Only `l4d2d` uses it, for map switching. Do not set `rcon_password` in `server_custom.cfg` or `EXTRA_ARGS`: it would replace the generated one and `/change-map` could no longer log in. |
+| `sv_consistency`, `sv_pure` | `0` | Put the cvar in `server_custom.cfg`, which is added last and wins. Both checks can reject custom models and sounds; `sv_consistency` also breaks 5+ survivor play. |
+| Player count | By mode (table above) | See [eight-players.md](eight-players.md). |
+| Game files | Newest `vanilla-*` release of `Delnegend/l4d2-server-container` on GitHub | Checked at every start; installed when it differs from the volume. If GitHub cannot be reached, an existing install is used as is. See [maintenance.md](maintenance.md). |
+| Mod versions | Baked per image tag | Applied on every start. |
+
+## Admin users
+
+`ADMIN_USERS` is written to `addons/sourcemod/configs/admins_simple.ini` at every
+start.
+
+- Accepts Steam2 (`STEAM_1:0:12345678`), Steam64 (`76561198012345678`) and Steam3 (`[U:1:12345678]`) IDs, separated by commas.
+- Each user gets full root admin (`99:z`) by default.
+- Custom flags go after `@`: `STEAM_1:0:12345678@bce`.
+- In `vanilla` mode this is skipped, because SourceMod is not loaded.
+
+## SERVER_PASSWORD
+
+Leave it empty. L4D2 has a long-standing bug where the password prompt hangs
+when `sv_allow_lobby_connect_only` is `0`, which is what the template sets.
+`l4d2d` logs a warning when the variable is not empty.
+
+## Rejected flags in EXTRA_ARGS
+
+The server refuses to start if `EXTRA_ARGS` contains `-insecure`, `-nomaster`,
+`-lan` or `sv_lan 1`: each keeps the server out of the public list. Details:
+[troubleshooting.md](troubleshooting.md#rejected-flags).
+
+- The check runs after quotes are removed, so `"-insecure"` is caught too.
+- In `l4d2d` logs, the value after `+rcon_password`, `+sv_password` or `+password` is shown as `***`.
 
 ## Config file precedence
 
-`server.cfg` is regenerated on **every** start. Three inputs are combined, in
-this order, and the last one wins:
+`server.cfg` is rebuilt on **every** start from up to three inputs. The last
+one wins.
 
 ```text
 server.cfg.template          baked into the image
         +
-/defaults/server_custom.cfg  image-level cvars (l4dtoolz's, see
-                            eight-players.md)
+/defaults/server_custom.cfg  image-level cvars (8players mode only,
+                             l4dtoolz's; see eight-players.md)
         +
 /data/left4dead2/cfg/server_custom.cfg   yours, on the volume
         =
 /data/left4dead2/cfg/server.cfg          the file the engine actually reads
 ```
 
-So:
-
-- **Do not edit `server.cfg`.** It is overwritten every start; `l4d2d`
-  logs a warning when it notices your edits are about to be discarded.
-- **Do edit `server_custom.cfg`.** It is created on first start, never
-  overwritten, and appended verbatim; later values override earlier ones, so
-  you can shadow anything the image sets:
+- **Do not edit `server.cfg`.** `l4d2d` logs a warning when it is about to discard your edits.
+- **Do edit `server_custom.cfg`.** It is appended as is, so later values override earlier ones:
 
   ```bash
   echo 'sv_maxplayers 12' >> data/left4dead2/cfg/server_custom.cfg
   ```
 
-- **No `exec` lines in `server_custom.cfg`.** The engine resolves `exec`
-  against the install root, which lives in the image rather than the volume, so
-  it silently finds nothing. `l4d2d` appends the file instead; see
+- **No `exec` lines in `server_custom.cfg`.** The engine looks for them in the
+  install root, which is not on the volume, so it silently finds nothing. See
   [architecture.md](architecture.md#one-engine-quirk-worth-knowing).
 
 ## Cvars the engine does not have
 
-Do not add these: the engine logs `Unknown command` for each and does nothing:
+Do not add these. The engine logs `Unknown command` and does nothing.
 
 | Cvar | Note |
 |---|---|
-| `sv_minupdaterate`, `sv_maxupdaterate` | Do not exist in L4D2. They appear in l4dtoolz's tickrate list, but only for servers that register them; the shipped builds do not. |
-| `sv_client_min_interp_ratio`, `sv_client_max_interp_ratio` | Also absent. Same list, same story. |
-| `sv_hibernate_when_empty` | Absent; L4D2 hibernates automatically and still answers A2S, so nothing is needed to keep an empty server listed. |
+| `sv_minupdaterate`, `sv_maxupdaterate` | Do not exist in L4D2. They appear in l4dtoolz's tickrate list only for servers that register them; the shipped builds do not. |
+| `sv_client_min_interp_ratio`, `sv_client_max_interp_ratio` | Also absent, same story. |
+| `sv_hibernate_when_empty` | Absent. L4D2 hibernates by itself and still answers server-list queries, so an empty server stays listed. |
 
-A harmless one you will see in every log is
-`Unknown command "mat_bloom_scalefactor_scalar"`: the engine asking for a
-console variable from its own config. Nothing to do about it.
+`Unknown command "mat_bloom_scalefactor_scalar"` appears in every log. The
+engine is asking for one of its own variables. Ignore it.
 
-If you are unsure whether a cvar exists, pass it as a launch argument
-(`EXTRA_ARGS="+some_cvar 1"`): the engine reports unknown cvars on the
-command line, unlike in a config file, where it stays quiet.
+To test whether a cvar exists, pass it as `EXTRA_ARGS="+some_cvar 1"`. The
+engine reports unknown cvars on the command line but stays quiet in a config
+file.
 
 ## Custom maps and campaigns
 
-| Content | Path | Kind |
-|---|---|---|
-| Custom map or campaign (`.vpk`) | `data/left4dead2/addons/` | real files on the volume; the folder the engine mounts addon VPKs from |
-| Loose map (`.bsp`) | `data/left4dead2/maps/` | real directory on the volume |
-| Campaign rotation | `data/left4dead2/mapcycle.txt` | real file |
+| Content | Path |
+|---|---|
+| Custom map or campaign (`.vpk`) | `data/left4dead2/addons/` |
+| Loose map (`.bsp`) | `data/left4dead2/maps/` |
+| Campaign rotation | `data/left4dead2/mapcycle.txt` |
 
-All of it is real files on the volume, dropped-in content sitting beside the
-stock content rather than replacing it. The Discord bot's `/download-map`
-and `/delete-map` commands add and delete the VPKs in `addons/` for you; see
-[discord.md](discord.md). New or deleted VPKs take effect on the next restart.
+- All of these are real files on the volume, next to the stock content.
+- `/download-map` and `/delete-map` add and remove the VPKs in `addons/` for you ([discord.md](discord.md)).
+- New or deleted VPKs take effect on the next restart.
 
 ## SourceMod and MetaMod
 
-`data/left4dead2/addons/sourcemod` and `.../metamod` are refreshed from the
-overlay the image carries on every start, so an image update does reach a volume
-that already has the right game build. Files you add under those names survive
-in the meantime, the copy overwrites same-named files and deletes nothing, but
-they are **not** durable: an install swap removes the whole of `addons/`,
-`left4dead2/cfg` being the only exception. Installing a plugin needs one
-deliberate step first.
+On every start, `l4d2d` links the image's mod files into `data/left4dead2/addons/`
+(as symlinks into `/opt/l4d2-overlay`). An image update therefore reaches an
+existing volume.
 
-How to add a plugin, a MetaMod extension, or a custom map, and when a mod
-belongs in the image rather than on the volume, is in
-[mods.md](mods.md).
+- A file you add under `addons/sourcemod` or `addons/metamod` stays, unless it has the same name as an image file (then the link replaces it).
+- Game updates unpack over the install and delete nothing, so your files survive them.
 
-## What is not configurable, and why
-
-| Thing | Why |
-|---|---|
-| Player count | The engine hard-codes MaxClients at 18 and overwrites `maxplayers` on startup. See [eight-players.md](eight-players.md). |
-| Game files | Downloaded on the first start of a volume from `GAME_MANIFEST`, then left alone. See [maintenance.md](maintenance.md). |
-| Mod versions | Baked per image tag, applied on every start. |
+To add a plugin, an extension or a map, and to decide between the volume and
+the image, see [mods.md](mods.md).

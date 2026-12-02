@@ -1,25 +1,49 @@
 # Troubleshooting
 
+Find your symptom, then follow the fix. Most "invisible server" problems come
+from one of a few settings, and the log tells you which.
+
+| What you see | Go to |
+|---|---|
+| Players can connect by IP but the server is not in the browser or Steam group list | [The server is not showing up](#the-server-is-not-showing-up) |
+| The container exits at start with a banner or an `EXTRA_ARGS` message | [Rejected flags](#rejected-flags) |
+| The container stops, loops, or never finishes the first start | [The server will not start](#the-server-will-not-start) |
+| A log line looks alarming | [Reading the boot log](#reading-the-boot-log) |
+| `data/` is far bigger or different than you expected | [The volume is not what you expect](#the-volume-is-not-what-you-expect) |
+| Only four players can join | [Players cannot see more than four slots](#players-cannot-see-more-than-four-slots) |
+
 ## The server is not showing up
 
-The server can be perfectly healthy, map loaded, no errors, direct
-`connect <ip>:27015` works, and still never appear in the server browser or
-the Steam group list. Discovery depends on the server answering A2S queries, and
-several settings stop that *silently*.
+The server can be healthy (map loaded, no errors, direct `connect <ip>:27015`
+works) and still never appear in the server browser or the Steam group list.
+Discovery needs the server to answer A2S queries (the query protocol browsers
+use), and several settings stop that without any error.
 
-**Check the log first.** Within a minute or two of start-up `l4d2d` prints:
+### 1. Check the log
+
+About one to two minutes after start, `l4d2d` prints one of two results:
 
 ```text
- INFO l4d2d::supervisor: Self-check OK: server answers A2S queries on UDP 27015 (discoverable).
+ INFO l4d2d::server::supervisor: Self-check OK: server answers A2S queries on UDP 27015 (discoverable).
 ```
 
-Each line starts with its level (`INFO`, `WARN`, `ERROR`) and the part of the program that wrote it (`l4d2d::bootstrap`, `l4d2d::supervisor`, `l4d2d::bot`, `l4d2d::fetch`). The game server's own output has no such prefix. Add timestamps with `podman logs -t`, and change the detail with `RUST_LOG` (see [configuration.md](configuration.md)).
+- `Self-check OK`: the server answers queries. Normal. If it is still invisible,
+  look at the Steam group and firewall rows below.
+- A `SELF-CHECK FAILED` block: the process runs but answers nothing. The block
+  lists the usual causes; the table below extends it.
 
-If you see a `SELF-CHECK FAILED` block instead, the process is running but
-answering nothing. That block already lists the usual causes; the table below
-extends it.
+The check runs once per container start (12 tries, 10 seconds apart), not after
+a Discord `/restart`.
 
-**Verify from the host** that the server answers on the address clients use:
+Each line starts with its level (`INFO`, `WARN`, `ERROR`) and the part of the
+program that wrote it, for example `l4d2d::server::supervisor` or
+`l4d2d::setup::bootstrap`. The game server's own output has no such prefix. Add
+timestamps with `podman logs -t`, and change the detail with `RUST_LOG` (see
+[configuration.md](configuration.md)).
+
+### 2. Ask the server from the host
+
+This sends one A2S query to the address clients use:
 
 ```bash
 python3 - <<'EOF'
@@ -34,35 +58,62 @@ except socket.timeout:
 EOF
 ```
 
+### 3. Match the cause
+
 | Cause | Symptom | Fix |
 |---|---|---|
-| `-insecure` in `EXTRA_ARGS` | No A2S reply at all; direct connect still works | Remove it; it is refused at startup, see below. |
+| `-insecure` in `EXTRA_ARGS` | No A2S reply at all; direct connect still works | Remove it. It is refused at startup, see [Rejected flags](#rejected-flags). |
 | `-nomaster` in `EXTRA_ARGS` | No A2S reply; never registers with the master server | Remove it. |
 | `sv_lan 1` | No master server heartbeat, no Steam auth | Leave `sv_lan` at `0` (the template default). |
-| No inbound UDP `27015` (firewall, missing port forward) | A2S works locally but not from the internet | Forward UDP `27015` and `STEAM_PORT` to the host. |
+| No inbound UDP `27015` (firewall, missing port forward) | A2S works locally but not from the internet | Forward UDP `27015` and `STEAM_PORT` (default `26901`) to the host. |
 | Wrong `STEAM_GROUP_ID` | A2S fine, but the group server list stays empty | Use the numeric group ID, not the group URL. |
 | `STEAM_GROUP_EXCLUSIVE=1` | Server hidden until one player joins it from a lobby | Set it to `0` for immediate visibility. |
 | `SERVER_PASSWORD` set | Players are prompted, and L4D2 can hang on that prompt | Leave `SERVER_PASSWORD` empty. |
-| Host networking in use but the port is already bound | The server starts, nothing is reachable | `ss -lunp \| grep 27015`: the game port must be free. |
+| Host networking in use but the port is already bound | The server starts, nothing is reachable | Run `ss -lunp \| grep 27015`: the game port must be free. |
 
-> **Why `-insecure` is fatal:** it is a *server* launch option that disables the
-> Steam/VAC layer. The engine then stops answering A2S queries entirely, so no
-> browser or matchmaking service can discover the server, while the game port
-> keeps accepting connections, which is what makes the server look healthy. It
-> has no legitimate use on a public dedicated server; it only exists to load
-> unsigned modules into a *listen* server.
+Why `-insecure` is fatal:
+
+- It is a server launch option that turns off the Steam/VAC layer (Valve's
+  anti-cheat and authentication).
+- The engine then drops every A2S query, so no browser can find the server.
+- The game port still accepts connections, which is why the server looks healthy.
+- It has no use on a public dedicated server; it exists to load unsigned
+  modules into a listen server.
 
 ## Rejected flags
 
-Rather than start a server that is invisible, the entrypoint refuses to launch
-(exit code `1`) when `EXTRA_ARGS` contains any of these:
+Rather than start an invisible server, `l4d2d` refuses to launch (exit code
+`1`, with a `CONFIGURATION ERROR - refusing to start` banner in the log) when
+`EXTRA_ARGS` contains any of these. Quoting does not get around it.
 
 | Flag | Why it is refused |
 |---|---|
 | `-insecure` | Disables the Steam/VAC layer, after which the server answers no A2S queries at all (`INFO`, `PLAYER` and `RULES` are silently dropped). |
 | `-nomaster` | Stops the server registering with the Steam master server, so it can never be discovered. |
 | `-lan` | LAN mode disables the master server heartbeat and Steam authentication. |
-| `sv_lan 1` / `+sv_lan 1` | Same as above: local network only. |
+| `sv_lan 1` / `+sv_lan 1` | Same as above: local network only. Any non-zero value is refused. |
+
+An `EXTRA_ARGS` value with unbalanced quotes is refused too, and passwords after
+`+rcon_password`, `+sv_password` and `+password` are shown as `***` in the log.
+
+## The server will not start
+
+`l4d2d` checks its settings, then installs or updates the game files, then
+starts the engine. Every failure below stops the start with exit code `1`; with
+`restart: unless-stopped` the container then tries again.
+
+| What the log says | Cause | Fix |
+|---|---|---|
+| `CONFIGURATION ERROR - refusing to start` | A setting is invalid: bad `SERVER_MODE`, `PORT`, `MAPS_MAX_TOTAL_MB`, a non-numeric Discord ID, a double quote or line break in `SERVER_NAME`, `SERVER_PASSWORD`, `STEAM_GROUP_ID` or `STEAM_GROUP_EXCLUSIVE` | The banner names the setting. Fix it in `.env` and restart. |
+| `Failed to check releases on Delnegend/l4d2-server-container` and no install in `data/` | First start, and GitHub cannot be reached or is rate limiting you | Check the network. If GitHub reports a rate limit, set a read-only `GITHUB_TOKEN` in `.env`. |
+| `No 'vanilla-*' releases exist` | No packaged game files have been published yet | Run the **Upstream Vanilla Release** workflow on GitHub; see [maintenance.md](maintenance.md#vanilla-server-releases). |
+| `Installing ... failed: checksum mismatch` | A downloaded part is corrupt | Restart: the install starts over. |
+| `A previous install ... was cut short; installing again over it.` | The container was stopped while unpacking (the `.installing` file in `data/` marks this) | Nothing to do. Let it finish. |
+| `Could not check for updates ... Continuing with installed version` | GitHub is unreachable but a full install exists | Warning only. The server starts on the files it has. |
+| `... is missing or not executable` (`srcds_run`) | `data/` is not writable by the container user, or something in it hides the install | Make `data/` writable by UID 1000 (`steam`). Compose does this with `userns_mode: keep-id` and `user: "1000:1000"`. |
+| `The server exited 5 times within 10 minutes; giving up.` | The engine keeps crashing | Read the game output above that line. `l4d2d` exits and the restart policy takes over. |
+
+A release with no `sha256sums.txt` is installed unchecked, with a warning.
 
 ## Reading the boot log
 
@@ -83,27 +134,33 @@ Lines that matter:
 | Line | Meaning |
 |---|---|
 | `Self-check OK: server answers A2S queries` | The server is discoverable. |
-| `SELF-CHECK FAILED` | Running but answering nothing. |
-| `WARN l4d2d::bootstrap: …/server.cfg differs from the rendered template` | Your hand-edits to `server.cfg` are about to be discarded. Move them to `server_custom.cfg`. |
-| `exec: couldn't exec …` | An `exec` line in a config file. The engine resolves those against the install root on the volume; see [architecture.md](architecture.md#one-engine-quirk-worth-knowing). |
-| `[SM] Unable to load plugin "X": Could not find required plugin "left4dhooks"` | Expected until DHooks is added. See [eight-players.md](eight-players.md). |
+| `SELF-CHECK FAILED` | Running but answering nothing. See [The server is not showing up](#the-server-is-not-showing-up). |
+| `WARN l4d2d::setup::bootstrap: …/server.cfg differs from the rendered template` | Your hand-edits to `server.cfg` are about to be discarded. Move them to `server_custom.cfg`. |
+| `exec: couldn't exec …` | An `exec` line in a config file. `server_custom.cfg` is pasted into `server.cfg` as-is, so it must not contain `exec`. |
+| `[SM] Unable to load plugin "X": Could not find required plugin "left4dhooks"` | `left4dhooks` did not load. It ships in the image, so look for an earlier `[SM]` line saying why. |
 | `[SM] Unable to load plugin "X": unsupported feature set; code is too new` | The plugin is compiled against a newer SourceMod than this image ships. Check `SOURCEMOD_BRANCH`. |
 
 ## The volume is not what you expect
 
-`data/` is about 50 MB, and that is correct: the ~10 GB game install is baked
-into the image at `/opt/l4d2`. On startup, `mirror_tree` creates shallow symlinks
-from `/opt/l4d2` into `data/`, so the host volume only holds real directories for
-your persistent configs (`cfg/`), custom maps (`maps/`), custom scripts
-(`scripts/`), and logs.
+`data/` is large (about 10 GB) because `l4d2d` installs the whole game into it
+on first start. The image itself holds no game files.
+
+The game files are real files. The mod files under `data/left4dead2/addons/`
+(SourceMod, MetaMod, l4dtoolz) are symlinks into `/opt/l4d2-overlay` inside the
+container, so they look broken when listed from the host. That is normal.
 
 ```bash
 du -sh data/
-ls -l data/srcds_run   # symlink pointing to /opt/l4d2/srcds_run
+ls -l data/left4dead2/addons/l4dtoolz.so   # symlink into /opt/l4d2-overlay
 ```
 
+Your own files are real directories in `data/left4dead2/`: `cfg/` (configs),
+`maps/` and `addons/` (custom maps), `scripts/` (custom scripts). The server log
+is `data/console.log`.
+
 If `data/` is missing files or `srcds_run` fails to launch, check that `data/`
-is a writable directory owned or writable by UID 1000 (`steam`).
+is a directory the container user (UID 1000, `steam`) can write to.
+
 ## Players cannot see more than four slots
 
 That is a client-side limit, not a server one. See

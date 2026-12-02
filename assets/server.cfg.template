@@ -43,7 +43,5 @@ sv_logfile 1
 sv_log_onefile 0
 
 // Persistent overrides from cfg/server_custom.cfg are appended to this file
-// by the entrypoint, below everything above. They are not `exec`'d from here:
-// the engine resolves `exec` against the install root, which lives in the
-// image rather than on the volume, so the file on the volume is unreachable
-// that way.
+// by l4d2d, below everything above, instead of being `exec`'d from here, so
+// the file must not contain `exec` itself.

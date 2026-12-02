@@ -1,106 +1,97 @@
 # Maintenance
 
+Most upkeep is automatic. This page says what runs by itself, what you do by
+hand, and how to check an update before players use it.
+
+| Thing | Updated by | You do |
+|---|---|---|
+| Game files | The **Upstream Vanilla Release** workflow publishes each new Valve build; the container installs it on start | Restart the container |
+| Pins in the `Dockerfile` (l4dtoolz, 5+ plugins, No-Steam-logon bypass) | The **Upstream updates** workflow opens a pull request daily and merges it after CI | Nothing |
+| MetaMod and SourceMod | Resolved to the newest build at each image build | Nothing |
+| `left4dhooks` | Nobody (no upstream feed) | Replace the file by hand |
+| Image version and tags | The **Release** workflow, from commit messages | Nothing, or press the button |
+
 ## Updating the game
 
-The image carries no game files. The install is downloaded on the **first start
-of a volume** from two pinned Steam depot manifests and reused on every start
-after that, so updating the game is a one-line change rather than an image
-rebuild.
+The game is not in the image, and you cannot hold it back to an old build.
+Restarting the container is the whole update.
+
+1. On every start, `l4d2d` (the container's own program) asks GitHub for the
+   newest `vanilla-*` release of `Delnegend/l4d2-server-container`.
+2. It compares that tag with the one recorded in `data/.vanilla_version`. If
+   they match, it does nothing.
+3. If they differ, it downloads the parts, checks them against
+   `sha256sums.txt`, and unpacks them into `data/`.
 
 ```bash
-GAME_MANIFEST=4827977561765481436 just up    # or set it in .env
+podman compose restart
 ```
 
-There are two pins, because the install is two depots: `GAME_MANIFEST` for
-depot `222861`, the game, and `LAUNCHER_MANIFEST` for depot `222863`, the
-launcher that provides `srcds_run`. A manifest id, not a build number: two
-volumes that resolve to the same value hold byte-identical files. The defaults
-live in the Dockerfile as `ARG`s and are documented in
-[architecture.md](architecture.md#build-arguments).
+Limits to know:
 
-Two ways to move a deployment:
-
-| | Needs an image | Needs a pull | Needs a re-download |
-|---|---|---|---|
-| Set `GAME_MANIFEST` in `.env` | no | no | yes, once |
-| Bump the Dockerfile `ARG` and release | yes | yes | yes, once |
-
-The first is enough for a game update. The second is how the default catches up.
-
-Once the download has happened, restart is instant; nothing is re-fetched.
-Changing the manifest is what triggers the next download.
-
-> Steam can withdraw an old manifest id. A long-lived pin is therefore a
-> *requested* version, not a permanent guarantee; if Valve stops serving it, the
-> entrypoint says so and refuses to start rather than silently serving
-> something else.
+- Discord `/restart` restarts only the game server. It does not look for an
+  update; restart the container instead.
+- There is no way to pin the game version: the newest `vanilla-*` release is
+  always installed.
+- With GitHub unreachable and game files already in `data/`, the server starts
+  on what it has. With nothing installed, it refuses to start. See
+  [troubleshooting.md](troubleshooting.md#the-server-will-not-start).
+- How the releases are made: [Vanilla server releases](#vanilla-server-releases).
 
 ## Automated update checks
 
-`.github/workflows/updates.yml` runs once a day and compares five pins
-against upstream with `scripts/resolve-upstream.py`:
+`.github/workflows/updates.yml` runs daily at 02:00 UTC (and when `Dockerfile`
+changes on `main`). `scripts/resolve-upstream.py` compares these pins with
+upstream:
 
 | Pin | Upstream signal |
 |---|---|
-| `GAME_MANIFEST` | public manifest id of app 222860 depot 222861, the game |
-| `LAUNCHER_MANIFEST` | public manifest id of depot 222863, which carries `srcds_run` |
 | `L4DTOOLZ_VERSION` / `L4DTOOLZ_BUILD` | newest stable [lakwsh/l4dtoolz](https://github.com/lakwsh/l4dtoolz) release shipping a `l4dtoolz-<version>-<build>.zip` |
 | `L4D_PLUGINS_REF` | head commit of [fbef0102/L4D1_2-Plugins](https://github.com/fbef0102/L4D1_2-Plugins) |
 | `BLOCK_LOGON_RELEASE` / `BLOCK_LOGON_ASSET` | newest [modified-plugins](https://github.com/blueblur0730/modified-plugins) release shipping a `modified-plugins-sm-1.12-<date>.zip` |
 
-If any of them is stale, the workflow opens **one** pull request that rewrites
-the `ARG` defaults and the matching rows in
-[architecture.md](architecture.md#build-arguments) with
-`scripts/apply-bump.py`. The pull request lands only after the entire CI run
-succeeds, including `Check (just verify)`, and only if its head still matches
-the tested commit. GitHub may hold bot pull request runs for maintainer approval.
-The check is not a lint: it downloads both pinned manifests, boots the server,
-checks the A2S self-check and the plugin stack, and fails on any `Unknown command`
-the game build introduced. So a merged bump is a booted one.
-The three survivor-stack plugins are compiled from the pinned upstream SourcePawn
-sources during the image build; a missing source or compiler failure stops the
-build. The smoke check also requires all five plugin files to be present.
+If any pin is stale:
 
+1. The workflow opens **one** pull request. `scripts/apply-bump.py` rewrites the
+   `ARG` defaults and the matching rows in
+   [architecture.md](architecture.md#build-arguments).
+2. The pull request merges only after the whole CI run passes, including
+   `Check (just verify)`, and only if its head still matches the tested commit.
+   GitHub may hold bot runs for maintainer approval.
+3. Every run, stale or not, edits one issue named `Upstream pin state` in place,
+   so it reads as a status board.
 
-While that pull request is open the daily run leaves it alone, but only for as
-long as it can still merge. Anything that lands on `main` edits the same `ARG`
-lines and the same architecture rows, so an open bump sooner or later stops
-being mergeable; the run then closes it as superseded and opens a fresh one
-against the current base rather than standing down and leaving the pins
-frozen. Branches that no open pull request is using are cleared out in the
-same pass, because a merged bump does not take its branch with it.
+What `Check (just verify)` proves: it boots the built image, waits for the A2S
+self-check, requires all five plugin files, and fails on any `Unknown command`
+the new build introduced. The three survivor-stack plugins are compiled from the
+pinned sources during the image build; a missing source or a compiler failure
+stops the build.
 
-Every run, stale or not, updates a single `Upstream pin state` issue with where
-the pins actually are. It is edited in place rather than re-posted, so it reads
-as a status board.
+Good to know:
 
-Run it by hand from **Actions → Upstream updates → Run workflow**.
-
-Merging a bump does **not** publish. It lands on `main`, and releasing is a
-separate run, the Sunday cron or a button press; see
-[When it runs](#when-it-runs).
+- An open bump that can no longer merge (something landed on `main` and edited
+  the same lines) is closed as superseded and replaced by a fresh one.
+- Branches no open pull request uses are cleaned up in the same pass.
+- Run it by hand from **Actions → Upstream updates → Run workflow**.
+- Merging a bump does **not** publish an image. Releasing is a separate run; see
+  [When it runs](#when-it-runs).
 
 ## Updating MetaMod and SourceMod
 
-Both are resolved to the **newest build on the branch** at build time
-(`SOURCEMOD_BRANCH`, default `1.12`). There is nothing to bump: the next build
-picks up whatever AlliedModders published, and the daily check reports the
-current drops in the status issue so you can see a move without hunting for it.
+Both resolve to the **newest build on the branch** at image build time, so there
+is nothing to bump. The status issue shows the current builds.
 
-```bash
-SOURCEMOD_BRANCH=1.13 just build    # 1.13 is the dev channel
-```
-
-1.12 is sourcemod.net's **stable** channel, 1.13 its dev channel, and 1.11 is a
-legacy branch kept for people who need it. The 5+/8-player plugins are compiled
-against 1.12, so a 1.11 build is the one combination that is both unsupported and
-less functional ([eight-players.md](eight-players.md)).
+| `SOURCEMOD_BRANCH` | Channel | Notes |
+|---|---|---|
+| `1.12` (default) | stable | What the 5+/8-player plugins are compiled against. |
+| `1.13` | dev | `SOURCEMOD_BRANCH=1.13 just build` |
+| `1.11` | legacy | Unsupported: less functional with the 5+ plugins ([eight-players.md](eight-players.md)). |
 
 ## Updating the 5+ plugins
 
-Three of the four come from [fbef0102/L4D1_2-Plugins](https://github.com/fbef0102/L4D1_2-Plugins)
-and are pinned to a commit, `L4D_PLUGINS_REF`. The daily check opens a pull
-request when the head moves. To do it by hand:
+Three of the four come from [fbef0102/L4D1_2-Plugins](https://github.com/fbef0102/L4D1_2-Plugins),
+pinned to a commit (`L4D_PLUGINS_REF`). The daily check opens a pull request
+when the head moves. By hand:
 
 ```bash
 podman build --build-arg L4D_PLUGINS_REF=<sha> -t localhost/l4d2:dev .
@@ -109,15 +100,14 @@ podman build --build-arg L4D_PLUGINS_REF=<sha> -t localhost/l4d2:dev .
 Edit the `ARG L4D_PLUGINS_REF` line **and** its row in
 [architecture.md](architecture.md#build-arguments) to keep them in sync.
 
-`left4dhooks` is different: it is a forum attachment, not a package, so it is
-vendored at `assets/left4dhooks.zip` and verified against
-`LEFT4DHOOKS_SHA256`. No upstream feed exists, so no workflow can watch it.
-Replacing it stays a manual two-step: drop the new archive in, update the
-checksum, which the build enforces rather than trusting.
+The fourth, `left4dhooks`, is a forum attachment, so it is vendored at
+`assets/left4dhooks.zip` and checked against `LEFT4DHOOKS_SHA256`. No workflow
+can watch it. To replace it: drop the new archive in, then update the checksum.
+The build enforces the checksum.
 
 ## Updating l4dtoolz
 
-Pinned by two arguments, because the release asset name carries both:
+Two arguments, because the release asset name carries both:
 
 ```bash
 podman build \
@@ -125,14 +115,15 @@ podman build \
   -t localhost/l4d2:dev .
 ```
 
-Both arguments must match a real release asset; the filename the build expects
-is `l4dtoolz-<version>-<build>.zip`. A release that ships only the rolling
-`l4dtoolz-<version>-main.zip` cannot be pinned and is skipped by the update
-workflow; the current pin is in the Dockerfile as `ARG L4DTOOLZ_VERSION`.
+- Both must match a real asset named `l4dtoolz-<version>-<build>.zip`.
+- A release that ships only the rolling `l4dtoolz-<version>-main.zip` cannot be
+  pinned, and the update workflow skips it.
+- The current pin is `ARG L4DTOOLZ_VERSION` in the Dockerfile.
 
 ## Updating the No-Steam-logon bypass
 
-Pinned by release tag and asset name, because the asset name carries the date:
+This plugin is always loaded; there is no setting for it. It is pinned by
+release tag and asset name, because the asset name carries the date:
 
 ```bash
 podman build \
@@ -140,16 +131,14 @@ podman build \
   -t localhost/l4d2:dev .
 ```
 
-The asset must be the `sm-1.12` one: the image builds SourceMod 1.12, and a
-plugin compiled against 1.13 will not load on it.
-
+The asset must be the `sm-1.12` one: a plugin compiled against 1.13 will not
+load on the SourceMod 1.12 the image builds.
 
 ## Releases and tags
 
 `.github/workflows/release.yml` ships the image, and **nobody types a version
-number**. The version is derived from the commit history by
-[`ietf-tools/semver-action`](https://github.com/ietf-tools/semver-action), which
-reads the Conventional Commits since the last tag:
+number**. [`ietf-tools/semver-action`](https://github.com/ietf-tools/semver-action)
+derives it from the Conventional Commit prefixes since the last tag:
 
 | Commit prefix | Version moves |
 |---|---|
@@ -158,119 +147,111 @@ reads the Conventional Commits since the last tag:
 | anything breaking (`BREAKING CHANGE:`) | major: `1.0.3` → `2.0.0` |
 | `docs:`, `ci:`, `chore:` | **nothing** |
 
-`build:` counts as a patch rather than as nothing, because this repository uses
-that prefix for changes that really do ship inside the image: the Dockerfile,
-the mod stack, the overlay.
+`build:` counts as a patch because this repository uses it for changes that
+ship inside the image: the Dockerfile, the mod stack, the overlay.
 
-So the version is a fact about the commits rather than a claim someone made
-about them.
+The current version lives in `Cargo.toml` (`package.version`, mirrored in
+`Cargo.lock`); `just version get` prints it. The release run passes it to the
+image build as `SERVER_VERSION`.
 
 ### When it runs
 
-**Actions → Release → Run workflow**, or the weekly schedule. The workflow
-runs unattended every Sunday at 00:00 UTC and is also dispatched by hand; both
-roads lead to the same optional `ref`:
+The workflow runs every Sunday at 00:00 UTC, or by hand from **Actions →
+Release / Build Artifacts → Run workflow**. Both use the same optional `ref`
+input ([dispatch modes](https://github.com/Delnegend/actions/blob/main/README.md)):
 
-- empty ships the release, a version tag rebuilds one, and a commit SHA
-  test-builds without publishing ([dispatch modes](https://github.com/Delnegend/actions/blob/main/README.md)).
+| `ref` | Result |
+|---|---|
+| empty | Ships a new release, if the commits earned a version bump |
+| a commit SHA | Test-builds it, publishes nothing |
+| a version tag | Rebuilds that tag and publishes its release |
 
-If a ship run decides there is nothing worth releasing, the build job is
-skipped and the run ends green having published nothing.
+The `dry-run` option prints each step (gate, bump, tag, build, publish) without
+doing any of it.
 
-So the decision is two separate ones:
+Two separate decisions are involved:
 
 | | Decided by | You can override? |
 |---|---|---|
-| **What version** | the commit messages | no: nothing in the workflow accepts a number |
-| **Whether to ship** | the Sunday cron, or you pressing the button | yes: dispatch with a SHA for a test build, or a tag to republish a ref |
+| **What version** | the commit messages | No: nothing in the workflow accepts a number |
+| **Whether to ship** | the Sunday cron, or you pressing the button | Yes: dispatch with a SHA for a test build, or a tag to republish a ref |
 
 If a run publishes nothing, the commits since the last tag did not earn a bump.
-Fix that in the commit message: `git commit --amend` to `fix:` rather than
-`chore:`, rather than looking for a number to type. A week whose commits are
-all `docs:`, `ci:` or `chore:` releases nothing, and the run is configured to
-end green and silent rather than fail on it; that is what maintenance mode
-means here: a Sunday with no bump-worthy commit ships no image.
+A week of only `docs:`, `ci:` or `chore:` commits ships no image, and the run
+ends green on purpose. To change that, fix the commit message (for example
+`git commit --amend` to `fix:` instead of `chore:`), not the number.
 
-Because the `prepare` job creates and pushes the tag *before* the build starts,
-the release names a version that is already a fact about the repository. The
-consequence is that a failed build leaves a tag with no release; the repair is
-to re-run with `target: tag`, which rebuilds that tag and publishes its release
-without touching the version.
+The `prepare` job creates and pushes the tag *before* the build starts. If the
+build then fails, a tag exists with no release. Repair it by re-running with
+`ref` set to that tag: it rebuilds and publishes without changing the version.
 
 ### The tags themselves
 
 | Tag | Points at |
 |---|---|
-| `<version>` | the `server` image, e.g. `:1.0.3` |
+| `<version>` | the `server` image, for example `:1.0.3` |
 | `latest` | the newest release |
 
-One published image, exactly two tags: the exact version and `latest`. No
-rolling `1.0` or `1` tags, and no per-target tags.
+That is the whole list: no rolling `1.0` or `1` tags, and no per-target tags.
 
-The **game build is not part of the tag**, and deliberately so. It is a
-per-deployment property, set with `GAME_MANIFEST` in `.env`, and putting it in
-the tag would mean one tag per Valve build for a value the image does not even
-contain. The consequence is the one worth stating plainly: `:latest` and
-`:1.0.3` may install different game builds on different days, and two
-deployments on the same tag are only on the same game build if they agree on
-`GAME_MANIFEST`. Set it explicitly if that matters to you.
+The **game build is not part of the tag**. The image holds no game files; each
+start installs the newest vanilla release (see [Updating the game](#updating-the-game)).
+So `:latest` and `:1.0.3` can run different game builds, and two servers on the
+same tag can differ if they started on different days.
 
-To push a locally built image with the same compression:
+To push a locally built image with the same compression (Podman only):
 
 ```bash
 L4D2_VERSION=1.0.3 just push
 ```
 
-### Vanilla server releases
+## Vanilla server releases
 
-`.github/workflows/vanilla.yml` checks for official Left 4 Dead 2 dedicated
-server updates daily at 03:00 UTC (and on `workflow_dispatch`). Its purpose is
-to capture clean upstream server files for lean image builds without baking ~10 GB
-into the container image itself.
+These releases are where every server gets its game files.
+`.github/workflows/vanilla.yml` (**Upstream Vanilla Release**) checks for an
+official Left 4 Dead 2 server update daily at 03:00 UTC, and on demand from
+**Actions → Upstream Vanilla Release → Run workflow** (the `force` option
+re-packages even if the build already exists).
 
-1. **Check**: `scripts/check-vanilla.py` queries `api.steamcmd.net` for the latest
-   public build ID and depot manifests (launcher 222863 and game 222861),
-   checking against existing `vanilla-*` releases. If the build already exists, the
-   run exits immediately without re-downloading.
-2. **Package**: When a new official build appears, `scripts/package-vanilla.sh`
-   downloads the depots via `DepotDownloader`, resolves `PatchVersion` from
-   `left4dead2/steam.inf`, and compresses the server files using `zstd` level 3.
-3. **Asset sizing**: GitHub Releases enforces a 2 GiB per-asset ceiling. Because
-   the compressed server archive is ~4.85 GB, it is split into 1900 MiB parts
-   (`l4d2-server-vanilla-<version>.tar.zst.part*`) alongside `sha256sums.txt`.
-4. **Published release**: Pushes a new release named `vanilla-<version>` with
-   `--latest=false`, preventing tag or release collision with the container's
-   `v1.x.y` SemVer stream.
+| Step | What happens |
+|---|---|
+| 1. Check | `scripts/check-vanilla.py` asks `api.steamcmd.net` for the latest public build ID and the manifests of the launcher (222863) and game (222861) depots. If a `vanilla-*` release already covers that build, the run ends here. |
+| 2. Package | `scripts/package-vanilla.sh` downloads both depots with `DepotDownloader`, reads `PatchVersion` from `left4dead2/steam.inf`, and compresses the files with `zstd` level 3. |
+| 3. Split | GitHub allows about 2 GiB per release file. The archive is cut into 1900 MiB parts, `l4d2-server-vanilla-<version>.tar.zst.part*`, next to `sha256sums.txt`. |
+| 4. Publish | Creates the release `vanilla-<version>` with `--latest=false`, so it never collides with the image's `v1.x.y` releases. |
+
+If a release with that tag exists for a different build, the new one is tagged
+`vanilla-<version>-<build id>`. The release notes record the build ID and both
+manifest ids. The job has a 60-minute limit.
 
 ## Cache behaviour
 
-The multi-stage build is heavily optimized for Docker layer caching:
-- The `base` stage installs 32-bit runtime libraries, `python3`, `curl`, `tar`, and `zstd`.
-- The `mods` stage downloads and stages plugins independently into `/opt/l4d2-overlay`.
-- Rebuilding after a change to `assets/server.cfg.template` takes under a second because neither `base` nor `mods` needs to re-run.
+The multi-stage build is laid out for layer caching:
+
+- `base`: only the 32-bit runtime libraries, `ca-certificates` and `locales`.
+- `daemon`: compiles `l4d2d` from `Cargo.toml`, `Cargo.lock` and `src/`.
+- `mods`: downloads and stages the plugins into `/opt/l4d2-overlay`, independent
+  of the other stages.
+- `.dockerignore` keeps everything except `Cargo.toml`, `Cargo.lock`, `src/` and
+  `assets/` out of the build, so editing docs or scripts never invalidates a
+  layer.
+- Changing `assets/server.cfg.template` re-runs only the last two stages
+  (`vanilla`, `server`), not `base`, `daemon` or `mods`, so it takes under a
+  second.
 
 ## Post-update checks
 
-After moving to a new game build, before pointing players at it:
+After a new game build, before pointing players at it:
 
-1. `just smoke` boots the image on a scratch volume, waits for
-   `Self-check OK: server answers A2S queries`, checks the 5+ plugin stack
-   loaded, and fails on any new `Unknown command` line beyond the known
-   engine-internal one (`mat_bloom_scalefactor_scalar`).
-2. Join with one client and confirm the map loads and the server answers A2S.
-   The self-check only proves the query layer; it does not prove the campaign
-   scripts still run.
-3. Confirm the l4dtoolz cvars took effect: `sv_maxplayers` and
-   `precache_all_survivors` must not appear as `Unknown command`. The engine is
-   silent about unknown cvars in config files, so pass them as launch arguments
-   once if you want a real check.
+| Step | Who | What it proves |
+|---|---|---|
+| 1. `just smoke` | CI, before it merges a bump | Boots the image on a scratch volume, waits for `Self-check OK: server answers A2S queries`, checks the plugin stack loaded, and fails on any `Unknown command` beyond the known engine-internal `mat_bloom_scalefactor_scalar`. |
+| 2. Join with one client | You | The map loads and the server answers. The self-check only proves the query layer, not that campaign scripts still run. |
+| 3. Check the l4dtoolz cvars | You | `sv_maxplayers` and `precache_all_survivors` must not appear as `Unknown command`. The engine is silent about unknown cvars in config files, so pass them as launch arguments once for a real check. |
 
-Step 1 is what the daily update workflow runs for you, in CI, before it merges.
-Steps 2 and 3 are the ones that need a human.
+## Why the game is not in the image
 
-## Why the game is baked in
-
-Baking the game install into the `base` image layer removes the 10-minute download
-on first boot, ensures byte-identical reproducibility across all servers, and keeps
-host volumes tiny (~50 MB for configs, maps, and logs) without risk of data
-corruption or leftover mod files.
+- The image stays small, so a release or a pull does not move the 10 GB game.
+- A game update needs a restart, not an image rebuild.
+- The cost: the first start downloads the game from GitHub, and the image tag
+  does not pin the game build.
