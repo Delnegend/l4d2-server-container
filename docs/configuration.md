@@ -1,13 +1,14 @@
 # Configuration
 
 Put common settings in `.env`. Put any other game setting (a "cvar", a console
-variable) in `data/left4dead2/cfg/server_custom.cfg`. Never edit `server.cfg`.
+variable) in `data/left4dead2/cfg/server_custom.cfg`. Never edit `server.cfg`:
+`l4d2d` writes it again at every start.
 
 | File | Use it for | You edit it? |
 |---|---|---|
 | `.env` (copy of `.env.example`) | The variables below | Yes |
 | `data/left4dead2/cfg/server_custom.cfg` | Any other cvar | Yes. Created on first start, never overwritten. |
-| `data/left4dead2/cfg/server.cfg` | What the engine actually reads | No. Rewritten on every start. |
+| `data/left4dead2/cfg/server.cfg` | What the engine actually reads | No. Written by `l4d2d` on every start, with `server_custom.cfg` appended. |
 
 ## Environment variables
 
@@ -18,7 +19,6 @@ Compose passes the variables listed in `compose.yml`, plus everything else in
 
 | Variable | Default | What it does |
 |---|---|---|
-| `SERVER_MODE` | `8players` | `8players`, `sourcemod` or `vanilla` (see the next table). Anything else stops the start. |
 | `PORT` | `27015` | Game port (`-port`). Must be 1 to 65535. |
 | `STEAM_PORT` | `26901` | Steam port (`-sport`). |
 | `SERVER_NAME` | `Left 4 Dead 2 Dedicated Server` | `hostname`, the name in the server list. |
@@ -43,13 +43,8 @@ Compose passes the variables listed in `compose.yml`, plus everything else in
 |---|---|---|
 | `RUST_LOG` | `""` | How much `l4d2d` (this container's own program) logs, in the [`tracing` filter format](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html). Empty or invalid keeps `warn,l4d2d=info`. `error` is quiet. Does not affect the game's own output. |
 | `GITHUB_TOKEN` | unset | Optional. Sent with the start-up check for a new game release. Not in `.env.example`. Hidden from the game process. |
-| `MAX_PLAYERS` | `8` or `4` by mode | Passed as `+maxplayers`. The engine overrides it ([eight-players.md](eight-players.md)). Do not set. |
 | `L4D2_IMAGE` | `ghcr.io/delnegend/l4d2-server-container:latest` | Read by `compose.yml` only, to pick the image. Not passed to the container. |
 | `DATA_DIR`, `OVERLAY_DIR` | `/data`, `/opt/l4d2-overlay` | Paths inside the container. Do not set. |
-
-Removed settings, ignored if still in your `.env`: `DEFAULT_MAP`,
-`RCON_PASSWORD`, `SV_CONSISTENCY`, `SV_PURE`, `MAPS_MAX_SIZE_MB`,
-`BLOCK_NO_STEAM_LOGON`, `GAME_MANIFEST`. See [Fixed settings](#fixed-settings-not-variables) for what replaced them.
 
 ### Value rules
 
@@ -58,16 +53,11 @@ Removed settings, ignored if still in your `.env`: `DEFAULT_MAP`,
   server refuses to start and names the variable.
 - `server.cfg` is readable by its owner only, since it holds passwords.
 
-### Server modes
+### Mods
 
-| `SERVER_MODE` | Players | Mods loaded |
-|---|---|---|
-| `8players` | 8 (`+maxplayers 8`) | MetaMod, SourceMod, l4dtoolz, the 5+ survivor plugins, Left 4 DHooks, the No-Steam-logon plugin |
-| `sourcemod` | 4 | MetaMod, SourceMod, Left 4 DHooks, the No-Steam-logon plugin. No l4dtoolz and no 5+ plugins. |
-| `vanilla` | 4 | None. The image's mod links are removed. |
-
-The No-Steam-logon plugin (it bypasses "No Steam logon" drops) always loads in
-`8players` and `sourcemod`. There is no switch for it.
+MetaMod, SourceMod, l4dtoolz, Left 4 DHooks, the 5+ survivor plugins and the
+No-Steam-logon plugin (it bypasses "No Steam logon" drops) always load. There
+is no switch for any of them.
 
 ## Fixed settings (not variables)
 
@@ -76,24 +66,23 @@ The No-Steam-logon plugin (it bypasses "No Steam logon" drops) always loads in
 | Start map | `c1m1_hotel` | Use `/change-map` once the server is up. |
 | `rcon_password` | Random, 24 characters, new at every start | Cannot. Only `l4d2d` uses it, for map switching. Do not set `rcon_password` in `server_custom.cfg` or `EXTRA_ARGS`: it would replace the generated one and `/change-map` could no longer log in. |
 | `sv_consistency`, `sv_pure` | `0` | Put the cvar in `server_custom.cfg`, which is added last and wins. Both checks can reject custom models and sounds; `sv_consistency` also breaks 5+ survivor play. |
-| Player count | By mode (table above) | See [eight-players.md](eight-players.md). |
+| Player count | 8 | See [eight-players.md](eight-players.md). |
 | Game files | Newest `vanilla-*` release of `Delnegend/l4d2-server-container` on GitHub | Checked at every start; installed when it differs from the volume. If GitHub cannot be reached, an existing install is used as is. See [maintenance.md](maintenance.md). |
 | Mod versions | Baked per image tag | Applied on every start. |
 
 ## Admin users
 
-`ADMIN_USERS` is written to `addons/sourcemod/configs/admins_simple.ini` at every
-start.
+When `ADMIN_USERS` is not empty, it is written to
+`addons/sourcemod/configs/admins_simple.ini` at every start.
 
 - Accepts Steam2 (`STEAM_1:0:12345678`), Steam64 (`76561198012345678`) and Steam3 (`[U:1:12345678]`) IDs, separated by commas.
 - Each user gets full root admin (`99:z`) by default.
 - Custom flags go after `@`: `STEAM_1:0:12345678@bce`.
-- In `vanilla` mode this is skipped, because SourceMod is not loaded.
 
 ## SERVER_PASSWORD
 
 Leave it empty. L4D2 has a long-standing bug where the password prompt hangs
-when `sv_allow_lobby_connect_only` is `0`, which is what the template sets.
+when `sv_allow_lobby_connect_only` is `0`, which is what `l4d2d` writes.
 `l4d2d` logs a warning when the variable is not empty.
 
 ## Rejected flags in EXTRA_ARGS
@@ -107,16 +96,17 @@ The server refuses to start if `EXTRA_ARGS` contains `-insecure`, `-nomaster`,
 
 ## Config file precedence
 
-`server.cfg` is rebuilt on **every** start from up to three inputs. The last
-one wins.
+`l4d2d` writes `server.cfg` on **every** start, then appends your
+`server_custom.cfg` at the very end. The last value wins, so yours overrides
+everything above it.
 
 ```text
-server.cfg.template          baked into the image
+generated by l4d2d (in this order):
+  name and passwords, region, visibility, rates,
+  sv_consistency 0, sv_pure 0, voice, logging,
+  sv_force_unreserved 1, sv_maxplayers 8, precache_all_survivors 1
         +
-/defaults/server_custom.cfg  image-level cvars (8players mode only,
-                             l4dtoolz's; see eight-players.md)
-        +
-/data/left4dead2/cfg/server_custom.cfg   yours, on the volume
+/data/left4dead2/cfg/server_custom.cfg   yours, on the volume, added last
         =
 /data/left4dead2/cfg/server.cfg          the file the engine actually reads
 ```

@@ -4,20 +4,19 @@ The image is small: Debian, the 32-bit libraries the game needs, the `l4d2d` dae
 
 | Question | Answer |
 |---|---|
-| What is published? | The `server` stage: vanilla plus the mod overlay (8 players by default). |
+| What is published? | The `server` stage: the 8-player server, which is `base` plus the mod overlay plus `l4d2d`. |
 | Where are the game files? | In `/data`, the volume. Downloaded once, updated at start when a newer release exists. |
 | What runs as PID 1? | `l4d2d`, a Rust program built from `src/` (see [Runtime](#runtime)). |
 
 ## The build graph
 
-Five stages, so that a change in one place rebuilds as little as possible.
+Four stages, so that a change in one place rebuilds as little as possible.
 
 ```mermaid
 graph TD
-    base["base<br/>Debian + 32-bit runtime libs"] --> vanilla["vanilla<br/>base + l4d2d + config<br/>clean 4-player server"]
-    daemon["daemon<br/>compiles l4d2d (Rust)"] --> vanilla
-    mods["mods<br/>mod overlay staging<br/>MetaMod, SourceMod, l4dtoolz"] --> server["server<br/>THE PUBLISHED IMAGE<br/>vanilla + mod overlay<br/>default 8-player server"]
-    vanilla --> server
+    base["base<br/>Debian + 32-bit runtime libs"] --> server["server<br/>THE PUBLISHED IMAGE<br/>base + mod overlay + l4d2d<br/>8-player server"]
+    mods["mods<br/>mod overlay staging<br/>MetaMod, SourceMod, l4dtoolz"] --> server
+    daemon["daemon<br/>compiles l4d2d (Rust)"] --> server
 ```
 
 | Stage | Published? | What it does |
@@ -25,39 +24,33 @@ graph TD
 | `base` | no | Installs the 32-bit runtime libraries and creates the `steam` user (UID 1000). No curl, zstd or python3: `l4d2d` downloads, checks and unpacks files itself. |
 | `daemon` | no | Compiles `l4d2d` from `src/` with cargo caches mounted. Only the binary is copied out. |
 | `mods` | no | Stages the mod overlay at `/opt/l4d2-overlay` (contents below). |
-| `vanilla` | no | `base` plus `l4d2d` plus `server.cfg.template`: a clean 4-player server. Build it with `--target vanilla`. |
-| `server` | **yes** | `vanilla` plus the overlay from `mods` plus `server_custom.cfg`. Built when you give no `--target`. |
+| `server` | **yes** | Starts `FROM base`, copies in the overlay from `mods` first and the `l4d2d` binary from `daemon` last, then sets `l4d2d` as the entrypoint. It is the last stage, so a plain build produces it. |
 
 What the `mods` stage puts in the overlay:
 
 - MetaMod:Source and SourceMod (1.12 branch). `nextmap.smx` is moved to `plugins/disabled/`, and MetaMod's `linux64/` folder is removed (the engine is 32-bit, so that module only causes a harmless `Unable to load plugin "addons/metamod/bin/linux64/server"` message).
 - l4dtoolz, which lifts the player cap.
 - Five plugins: `left4dhooks`, `l4dmultislots`, `l4d_unreservelobby`, `l4d_CreateSurvivorBot` and `l4d2_block_no_steam_logon` (the No-Steam-logon bypass).
-- `l4dmultislots.cfg`.
 
 Cache behaviour:
 
-- A change in `src/` rebuilds only `daemon` and the stages after it. `mods` stays cached.
-- A change in `assets/` rebuilds only the stages that copy it.
+- A change in `src/` rebuilds `daemon` and replaces only the last, small layer of `server` (the binary). `base` and `mods` stay cached.
+- The overlay is copied before the binary on purpose: it changes rarely, the daemon often.
+- `server.cfg` is written by `l4d2d` (`src/setup/server_cfg.rs`), so changing the config means changing Rust and rebuilding the daemon.
+- A change in `assets/` (only `left4dhooks.zip`) rebuilds `mods` and `server`.
 - `.dockerignore` is an allow-list (`Cargo.toml`, `Cargo.lock`, `src/`, `assets/`), so other files never enter the build context.
 
 ## The mod overlay
 
-The overlay mirrors the `left4dead2/` layout under `/opt/l4d2-overlay`. At every start, `l4d2d` links it into the volume according to `SERVER_MODE`:
-
-| `SERVER_MODE` | Players | What gets linked into `addons/` |
-|---|---|---|
-| `8players` (default) | 8 | The whole overlay. |
-| `sourcemod` | 4 | The overlay without l4dtoolz, `l4dmultislots`, `l4d_CreateSurvivorBot`, `l4d_unreservelobby` and their gamedata and phrase files. |
-| `vanilla` | 4 | Nothing. Overlay links left from an earlier run are removed. |
+The overlay mirrors the `left4dead2/` layout under `/opt/l4d2-overlay`. At every start, `l4d2d` links the whole overlay into the volume's `addons/` folder: MetaMod, SourceMod, l4dtoolz, Left 4 DHooks and the plugins always load.
 
 The linking works file by file (real folders, symlinked files), so your own files can sit beside the mod files. Files in `cfg/` are handled differently:
 
 | File | Rule |
 |---|---|
-| `cfg/sourcemod/l4dmultislots.cfg` | `8players` only. Copied from the overlay only if missing, so your edits survive. |
+| `cfg/sourcemod/l4dmultislots.cfg` | Written by `l4d2d` from text built into the binary, only if missing, so your edits survive. Not part of the overlay. |
 | `cfg/server_custom.cfg` | Created empty (with comments) if missing, never overwritten. |
-| `cfg/server.cfg` | Regenerated at every start. See [configuration.md](configuration.md#config-file-precedence). |
+| `cfg/server.cfg` | Written entirely by `l4d2d` at every start, with `server_custom.cfg` appended last. See [configuration.md](configuration.md#config-file-precedence). |
 
 ## Where the game files come from
 
@@ -134,7 +127,7 @@ The published image is pushed with **zstd level 4**, because registry blobs are 
 
 ### One engine quirk worth knowing
 
-The engine resolves `exec` (as in `exec somefile.cfg`) against the **install root**: the folder holding `srcds_run`. `server.cfg.template` does not use `exec`, and `l4d2d` appends `server_custom.cfg` to `server.cfg` instead, so nothing relies on it. See [configuration.md](configuration.md#config-file-precedence).
+The engine resolves `exec` (as in `exec somefile.cfg`) against the **install root**: the folder holding `srcds_run`. The `server.cfg` that `l4d2d` writes does not use `exec`, and `l4d2d` appends `server_custom.cfg` to `server.cfg` instead, so nothing relies on it. See [configuration.md](configuration.md#config-file-precedence).
 
 ## Runtime
 
@@ -142,7 +135,7 @@ The engine resolves `exec` (as in `exec somefile.cfg`) against the **install roo
 
 | Job | What happens |
 |---|---|
-| Setup, once per container start | Checks the environment, installs or updates the server files (see above), creates the `cfg`, `addons`, `maps` and `scripts` folders, links `bin/steamclient.so` into `~/.steam/sdk32`, links the mod overlay, writes admins and `server.cfg`. |
+| Setup, once per container start | Checks the environment, installs or updates the server files (see above), creates the `cfg`, `addons`, `maps` and `scripts` folders, links `bin/steamclient.so` into `~/.steam/sdk32`, links the mod overlay, writes the first-run `l4dmultislots.cfg`, the admins and `server.cfg`. |
 | Supervision | Starts `srcds_run -norestart` (which runs `srcds_linux`) in its own process group, with a pipe on its console. Restarts it 10 s after a crash; after 5 crashes within 10 minutes it exits so the container restart policy takes over. Also reaps orphaned processes, which PID 1 must do. |
 | Status and control | Asks the server over A2S (the server-browser protocol) for map and player count every 15 s. At start it retries a visibility self-check for up to 120 s (12 tries, 10 s apart). Runs the optional Discord bot; see [discord.md](discord.md). |
 

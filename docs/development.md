@@ -17,8 +17,7 @@ Run `just check` while you work and `just verify` before you commit. The contain
 |---|---|
 | `just` | Lists the recipes. |
 | `just config` | Prints the resolved image, version, registry, engine and compression settings. |
-| `just build` | Builds the default 8-player image as `localhost/l4d2:<version>` (`dev` unless `L4D2_VERSION` is set). |
-| `just build-vanilla` | Builds the 4-player image without mods as `localhost/l4d2:vanilla`. |
+| `just build` | Builds the image (the `server` stage, the last one) as `localhost/l4d2:<version>` (`dev` unless `L4D2_VERSION` is set). |
 | `just check` | `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, then `cargo test --locked`. |
 | `just smoke` | Builds the image and boots it on a scratch volume (see below). |
 | `just verify` | `just check` then `just smoke`: everything CI does. |
@@ -50,7 +49,9 @@ It uses port 27099 and a throw-away volume under `.smoke/`, and fails at the fir
 | `src/config.rs` | Settings read from the environment, and the checks that refuse a bad configuration. |
 | `src/state.rs` | State shared by the Discord bot and the supervisor. |
 | `src/log.rs` | One `tracing` subscriber (level and module on each line; `RUST_LOG` changes the detail) and the banner for configuration errors. Log with `tracing::info!`, `warn!` and `error!`: there is no custom logging macro. |
-| `src/setup/` | `bootstrap.rs`: install or update the server files, link mods, write admins and `server.cfg`. |
+| `src/setup/` | The start-up setup (files below). |
+| `src/setup/bootstrap.rs` | Install or update the server files, link mods, write admins and `server.cfg`. |
+| `src/setup/server_cfg.rs` | The text of `server.cfg` (built from the settings) and the first-run `l4dmultislots.cfg`. |
 | `src/server/` | The game process and talking to it (files below). |
 | `src/server/supervisor.rs` | Runs the engine, restarts it on crash or request, stops it cleanly, reaps orphans. |
 | `src/server/a2s.rs` | Server-browser queries (map, players) and the visibility self-check. |
@@ -115,7 +116,7 @@ Releases are cut by `.github/workflows/release.yml`, on a manual run or the Sund
 1. It works out the next version from the commit messages since the last tag.
 2. It runs `just check`.
 3. It runs `just version set X.Y.Z`, commits both files and tags `vX.Y.Z`.
-4. It builds the `server` target with the same number as the `SERVER_VERSION` build argument, and publishes it.
+4. It builds the image with the same number as the `SERVER_VERSION` build argument, and publishes it.
 
 Do not edit the version by hand: the workflow refuses a version that is not ahead of the latest tag. The version is also the first line `l4d2d` logs at start: `Left 4 Dead 2 Linux Dedicated Server (l4d2d X.Y.Z)`.
 

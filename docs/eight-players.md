@@ -1,11 +1,9 @@
 # More than four survivors
 
-In `8players` mode (the default) the image lifts L4D2's four-survivor co-op cap
-and sets the server to 8 players. It does this with l4dtoolz (a MetaMod
-extension) and a set of SourceMod plugins. Players still need a way past the
-four-slot game lobby: see [Getting players in](#getting-players-in-is-a-client-problem).
-
-`SERVER_MODE=sourcemod` and `vanilla` stay at 4 players and none of this applies.
+The server always runs with 8 players. The image lifts L4D2's four-survivor
+co-op cap with l4dtoolz (a MetaMod extension) and a set of SourceMod plugins.
+Players still need a way past the four-slot game lobby: see
+[Getting players in](#getting-players-in-is-a-client-problem).
 
 ## Why four, and why `+maxplayers` does not help
 
@@ -25,13 +23,11 @@ l4dtoolz.
 
 ## What the image does
 
-All of this is `8players` mode only.
-
 ### l4dtoolz and three cvars
 
 l4dtoolz 2.5.1 ([source](https://github.com/lakwsh/l4dtoolz)) is staged in the
-image's mod overlay. Three cvars come from the image-level file
-`/defaults/server_custom.cfg`:
+image's mod overlay. `l4d2d` writes three cvars at the end of the generated
+`server.cfg`:
 
 | Cvar | Value | Effect |
 |---|---|---|
@@ -52,8 +48,9 @@ rejected the bogus one and accepted these.
 | `l4d_CreateSurvivorBot` | Installed with `l4dmultislots`, together with its gamedata and include. |
 | Left 4 DHooks | Library the plugins above require. Vendored in `assets/left4dhooks.zip` and checked against `LEFT4DHOOKS_SHA256`. |
 
-`l4dmultislots` is tuned by `cfg/sourcemod/l4dmultislots.cfg`, copied to the
-volume once and never overwritten. The shipped values:
+`l4dmultislots` is tuned by `cfg/sourcemod/l4dmultislots.cfg`. `l4d2d` writes
+it on the first start only, if the file is missing, and never overwrites it:
+edit it on the volume. The values it starts with:
 
 | Cvar | Value | Meaning |
 |---|---|---|
@@ -63,7 +60,8 @@ volume once and never overwritten. The shipped values:
 
 ### Change a value
 
-The volume's `server_custom.cfg` is appended after the image's, so you need no rebuild:
+Your `server_custom.cfg` is appended after the generated cvars, so it wins and
+needs no rebuild:
 
 ```bash
 echo 'sv_maxplayers 12' >> data/left4dead2/cfg/server_custom.cfg
@@ -71,14 +69,17 @@ echo 'sv_maxplayers 12' >> data/left4dead2/cfg/server_custom.cfg
 
 ### Go back to four survivors
 
-Set `SERVER_MODE=sourcemod` (admin tools) or `vanilla`. In those modes l4dtoolz,
-the 5+ plugins and `/defaults/server_custom.cfg` are not loaded.
+Add these two lines to `data/left4dead2/cfg/server_custom.cfg`:
 
-Deleting `l4dtoolz.so` and `l4dtoolz.vdf` from `data/left4dead2/addons/` does
-**not** work: the links are put back on every start.
+```text
+sv_maxplayers 4
+sv_force_unreserved 0
+```
 
-Adding `sv_force_unreserved 0` to `server_custom.cfg` is the other way, but it
-is untested here, and `l4d_unreservelobby` is still loaded in this mode.
+This is untested here. The l4dtoolz and plugin files stay loaded, and
+`l4d_unreservelobby` still runs. Deleting `l4dtoolz.so` and `l4dtoolz.vdf` from
+`data/left4dead2/addons/` does **not** work: the links are put back on every
+start.
 
 ## Why Invite Friends is greyed out
 

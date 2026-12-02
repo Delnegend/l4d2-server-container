@@ -47,7 +47,6 @@ podman run -d --name l4d2-server \
   --restart unless-stopped \
   -p 27015:27015/tcp -p 27015:27015/udp \
   -e SERVER_NAME="Left 4 Dead 2 Dedicated Server" \
-  -e SERVER_MODE="8players" \
   -v ./data:/data:Z \
   ghcr.io/delnegend/l4d2-server-container:latest
 ```
@@ -85,7 +84,7 @@ There are two separate things to update, and they update differently.
 
 | What | How | Needs |
 |---|---|---|
-| The image (the program, mods, config template) | `podman compose pull`, then `podman compose up -d` | A new image release |
+| The image (the program, the mods and the config it writes) | `podman compose pull`, then `podman compose up -d` | A new image release |
 | The game files | Restart the container. The next start installs any newer game release. | Nothing |
 
 ```bash

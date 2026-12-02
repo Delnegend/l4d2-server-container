@@ -192,7 +192,7 @@ build then fails, a tag exists with no release. Repair it by re-running with
 | `<version>` | the `server` image, for example `:1.0.3` |
 | `latest` | the newest release |
 
-That is the whole list: no rolling `1.0` or `1` tags, and no per-target tags.
+That is the whole list: no rolling `1.0` or `1` tags, and no other tags.
 
 The **game build is not part of the tag**. The image holds no game files; each
 start installs the newest vanilla release (see [Updating the game](#updating-the-game)).
@@ -235,9 +235,10 @@ The multi-stage build is laid out for layer caching:
 - `.dockerignore` keeps everything except `Cargo.toml`, `Cargo.lock`, `src/` and
   `assets/` out of the build, so editing docs or scripts never invalidates a
   layer.
-- Changing `assets/server.cfg.template` re-runs only the last two stages
-  (`vanilla`, `server`), not `base`, `daemon` or `mods`, so it takes under a
-  second.
+- `server`: starts `FROM base`, copies the overlay from `mods` first and the
+  `l4d2d` binary last. A change in `src/` (including the `server.cfg` text in
+  `src/setup/server_cfg.rs`) recompiles `daemon` and replaces only that last
+  small layer; `base` and `mods` stay cached.
 
 ## Post-update checks
 

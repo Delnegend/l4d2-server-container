@@ -22,7 +22,7 @@ into `/opt/l4d2-overlay`). Nothing else on the volume is touched.
 | Folder | Behaviour |
 |---|---|
 | `data/left4dead2/addons/` | Image mod files appear as symlinks. Your files stay beside them. |
-| `data/left4dead2/cfg/` | Yours. The one exception: `cfg/sourcemod/l4dmultislots.cfg` is copied from the image once (`8players` mode), then never overwritten. |
+| `data/left4dead2/cfg/` | Yours. `l4d2d` rewrites `server.cfg` at every start. It also writes `cfg/sourcemod/l4dmultislots.cfg` once, if missing, and never overwrites it. |
 | `data/left4dead2/maps/` | Yours. The image never touches it. |
 | `data/left4dead2/scripts/` | Yours. The image never touches it. |
 
@@ -31,8 +31,6 @@ Rules:
 - Your files in all four folders survive restarts and game updates. A game update unpacks over the install and deletes nothing.
 - They are lost only if you delete the volume.
 - A file of yours with the **same name** as an image file is replaced by the link.
-- In `vanilla` mode the image links are removed and no mod loads. Your own files stay in place.
-- Anything baked into the image's plugins folder loads in both `8players` and `sourcemod` modes. The `8players`-only files (l4dtoolz, l4dmultislots, l4d_CreateSurvivorBot, l4d_unreservelobby) are left out in `sourcemod` mode.
 
 ---
 
@@ -153,8 +151,8 @@ podman compose restart l4d2
 
 Two cvars matter for custom content:
 
-- **`sv_consistency 0`** is fixed in every mode (not a setting). The check rejects custom model and VPK files, and the symptom is content silently not loading.
-- **`precache_all_survivors 1`** is set in `8players` mode. It preloads every survivor model, which stops crashes when more than four different characters are in play.
+- **`sv_consistency 0`** is always written (not a setting). The check rejects custom model and VPK files, and the symptom is content silently not loading.
+- **`precache_all_survivors 1`** is always written. It preloads every survivor model, which stops crashes when more than four different characters are in play.
 
 Most Workshop items are client-side and do nothing for the server. Only maps
 and campaigns need files on the server.

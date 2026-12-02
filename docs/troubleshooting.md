@@ -64,7 +64,7 @@ EOF
 |---|---|---|
 | `-insecure` in `EXTRA_ARGS` | No A2S reply at all; direct connect still works | Remove it. It is refused at startup, see [Rejected flags](#rejected-flags). |
 | `-nomaster` in `EXTRA_ARGS` | No A2S reply; never registers with the master server | Remove it. |
-| `sv_lan 1` | No master server heartbeat, no Steam auth | Leave `sv_lan` at `0` (the template default). |
+| `sv_lan 1` | No master server heartbeat, no Steam auth | Leave `sv_lan` at `0` (the value `l4d2d` writes). |
 | No inbound UDP `27015` (firewall, missing port forward) | A2S works locally but not from the internet | Forward UDP `27015` and `STEAM_PORT` (default `26901`) to the host. |
 | Wrong `STEAM_GROUP_ID` | A2S fine, but the group server list stays empty | Use the numeric group ID, not the group URL. |
 | `STEAM_GROUP_EXCLUSIVE=1` | Server hidden until one player joins it from a lobby | Set it to `0` for immediate visibility. |
@@ -104,7 +104,7 @@ starts the engine. Every failure below stops the start with exit code `1`; with
 
 | What the log says | Cause | Fix |
 |---|---|---|
-| `CONFIGURATION ERROR - refusing to start` | A setting is invalid: bad `SERVER_MODE`, `PORT`, `MAPS_MAX_TOTAL_MB`, a non-numeric Discord ID, a double quote or line break in `SERVER_NAME`, `SERVER_PASSWORD`, `STEAM_GROUP_ID` or `STEAM_GROUP_EXCLUSIVE` | The banner names the setting. Fix it in `.env` and restart. |
+| `CONFIGURATION ERROR - refusing to start` | A setting is invalid: bad `PORT`, `MAPS_MAX_TOTAL_MB`, a non-numeric Discord ID, a double quote or line break in `SERVER_NAME`, `SERVER_PASSWORD`, `STEAM_GROUP_ID` or `STEAM_GROUP_EXCLUSIVE` | The banner names the setting. Fix it in `.env` and restart. |
 | `Failed to check releases on Delnegend/l4d2-server-container` and no install in `data/` | First start, and GitHub cannot be reached or is rate limiting you | Check the network. If GitHub reports a rate limit, set a read-only `GITHUB_TOKEN` in `.env`. |
 | `No 'vanilla-*' releases exist` | No packaged game files have been published yet | Run the **Upstream Vanilla Release** workflow on GitHub; see [maintenance.md](maintenance.md#vanilla-server-releases). |
 | `Installing ... failed: checksum mismatch` | A downloaded part is corrupt | Restart: the install starts over. |
@@ -135,7 +135,7 @@ Lines that matter:
 |---|---|
 | `Self-check OK: server answers A2S queries` | The server is discoverable. |
 | `SELF-CHECK FAILED` | Running but answering nothing. See [The server is not showing up](#the-server-is-not-showing-up). |
-| `WARN l4d2d::setup::bootstrap: …/server.cfg differs from the rendered template` | Your hand-edits to `server.cfg` are about to be discarded. Move them to `server_custom.cfg`. |
+| `WARN l4d2d::setup::bootstrap: …/server.cfg differs from what l4d2d writes` | Your hand-edits to `server.cfg` are about to be discarded. Move them to `server_custom.cfg`. |
 | `exec: couldn't exec …` | An `exec` line in a config file. `server_custom.cfg` is pasted into `server.cfg` as-is, so it must not contain `exec`. |
 | `[SM] Unable to load plugin "X": Could not find required plugin "left4dhooks"` | `left4dhooks` did not load. It ships in the image, so look for an earlier `[SM]` line saying why. |
 | `[SM] Unable to load plugin "X": unsupported feature set; code is too new` | The plugin is compiled against a newer SourceMod than this image ships. Check `SOURCEMOD_BRANCH`. |

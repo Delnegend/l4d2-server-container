@@ -88,7 +88,7 @@ Public Bot back on: the allowed-users list still protects the commands.
 
 | Command | Does |
 |---|---|
-| `/status` | Shows state, mode, uptime, map, player count and the connected players (name, score, time on server). Lists at most 20 players, then "and N more". |
+| `/status` | Shows state, uptime, map, player count and the connected players (name, score, time on server). Lists at most 20 players, then "and N more". |
 | `/restart` | Stops the server cleanly and starts it again, then reports the map once it answers (waits up to 60 s for the stop and 3 minutes for the restart). See the rules below. |
 | `/download-map` | Opens a form: paste Steam Workshop links or direct links. Installs them, then restarts the server if nobody is playing. See [`/download-map`](#download-map). |
 | `/change-map` | Switches the running server to another campaign or chapter. See [`/change-map`](#change-map). |

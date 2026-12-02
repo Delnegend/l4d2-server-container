@@ -29,9 +29,8 @@ quick_start: |
 
 highlights:
   - "**Fast restarts**: The first start downloads the game (about 10 GB) into your data folder; after that the server boots quickly, and a newer game build is picked up automatically at start."
-  - "**8-Player co-op out of the box**: Pre-configured with SourceMod, MetaMod, l4dtoolz, and the 5+ survivor plugin stack."
+  - "**8-Player co-op out of the box**: Always an 8-player server, pre-configured with SourceMod, MetaMod, l4dtoolz, and the 5+ survivor plugin stack."
   - "**Small image, game on your volume**: The image holds only the server tools and mods; the game, your configs, maps and logs live in the data folder you mount (about 10 GB in all)."
-  - "**Flexible server modes**: Set `SERVER_MODE` to `8players` (default), `sourcemod` (4-player with admin tools), or `vanilla` (pure 4-player stock server)."
   - "**Unprivileged security**: Runs safely as standard non-root user `steam` (UID 1000) with automatic visibility self-checks."
   - "**Discord control (optional)**: A bot with `/status`, `/restart`, `/download-map`, `/change-map` and `/delete-map`: add maps (Steam Workshop links and collections included), switch the running server to another map and delete maps, usable in a server or straight from a DM, showing the live map and player count as its status. Only the Discord IDs you list can use it."
 
