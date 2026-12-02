@@ -55,8 +55,8 @@ async fn main() -> ExitCode {
         }
     };
     let discord = settings.discord.clone();
-    let (app_state, control_rx) = AppState::new(settings);
-    let app_state = Arc::new(app_state);
+    let (control_tx, control_rx) = state::control_channel();
+    let app_state = Arc::new(AppState::new(settings, control_tx));
 
     // SIGTERM (container stop) and SIGINT (Ctrl+C) both mean "shut down".
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);

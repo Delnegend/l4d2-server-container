@@ -125,7 +125,8 @@ mod tests {
         // The daemon makes up its own password; the running server has another.
         settings.rcon_password = std::env::var("RCON_PASSWORD").expect("set RCON_PASSWORD");
         let port = settings.port;
-        let (app_state, _control) = AppState::new(settings);
+        let (control, _requests) = crate::state::control_channel();
+        let app_state = AppState::new(settings, control);
         let (addr, before) = a2s::locate(port).await.expect("no server answered");
         *app_state.query_addr.lock().unwrap() = Some(addr);
         println!("before: {}", before.map);

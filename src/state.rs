@@ -78,6 +78,12 @@ pub enum Control {
     },
 }
 
+/// The channel for requests to the supervisor: everyone may send through the
+/// sender kept in [`AppState`], and only the supervisor reads the receiver.
+pub fn control_channel() -> (mpsc::Sender<Control>, mpsc::Receiver<Control>) {
+    mpsc::channel(4)
+}
+
 /// Proof that this task is the one restarting the server from Discord.
 /// Dropping it lets the next request through.
 #[derive(Debug)]
@@ -116,10 +122,10 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Initialize shared state and return the supervisor's control receiver.
-    pub fn new(settings: Settings) -> (Self, mpsc::Receiver<Control>) {
-        let (control, control_rx) = mpsc::channel(4);
-        let app_state = Self {
+    /// Initialize shared state. `control` is the sending end of the channel
+    /// whose receiving end the supervisor owns (see [`control_channel`]).
+    pub fn new(settings: Settings, control: mpsc::Sender<Control>) -> Self {
+        Self {
             settings,
             phase: watch::Sender::new(Phase::Installing("checking for updates".into())),
             info: watch::Sender::new(None),
@@ -130,8 +136,7 @@ impl AppState {
             scan_tickets: AtomicU64::new(0),
             restart_busy: AtomicBool::new(false),
             steam_titles: Mutex::new(SteamTitles::default()),
-        };
-        (app_state, control_rx)
+        }
     }
 
     /// Publish a new lifecycle phase.
@@ -224,7 +229,8 @@ mod tests {
             _ => None,
         })
         .expect("test settings");
-        AppState::new(settings).0
+        let (control, _requests) = control_channel();
+        AppState::new(settings, control)
     }
 
     /// A query answer with the given number of human players.
