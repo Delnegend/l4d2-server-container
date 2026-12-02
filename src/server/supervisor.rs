@@ -286,6 +286,142 @@ fn record_crash(crashes: &mut VecDeque<Instant>, now: Instant) -> bool {
     crashes.len() >= MAX_CRASHES
 }
 
+/// Counts how long the server has had nobody on it.
+struct IdleTimer {
+    /// How long it may stay empty.
+    limit: Duration,
+    /// When it was first seen empty, if it still is.
+    empty_since: Option<Instant>,
+}
+
+impl IdleTimer {
+    /// A timer that fires after `limit` of nobody being on.
+    const fn new(limit: Duration) -> Self {
+        Self {
+            limit,
+            empty_since: None,
+        }
+    }
+
+    /// Note the human player count seen at `now`; true once the server has been
+    /// empty for the whole limit. `None` (not answering queries, or not running
+    /// yet) is not "empty": someone may be on, so the count starts over.
+    fn observe(&mut self, now: Instant, humans: Option<u8>) -> bool {
+        if humans != Some(0) {
+            self.empty_since = None;
+            return false;
+        }
+        let since = *self.empty_since.get_or_insert(now);
+        now.saturating_duration_since(since) >= self.limit
+    }
+}
+
+/// The player count the idle timer should see: only a running server that
+/// answers queries has one.
+fn humans_for_idle(app_state: &AppState) -> Option<u8> {
+    if *app_state.phase.borrow() != Phase::Running {
+        return None;
+    }
+    app_state.info.borrow().as_ref().map(|i| i.players)
+}
+
+/// How a sleeping server was brought back (or not).
+#[derive(Debug, PartialEq, Eq)]
+enum Woken {
+    /// A restart was requested; its caller has been told the old engine is gone.
+    Restart,
+    /// The container is shutting down.
+    Shutdown,
+}
+
+/// Wait with the engine stopped until a restart is requested or the container
+/// shuts down. The engine is already gone, so a restart is acknowledged at once.
+async fn wait_for_wake(
+    control: &mut mpsc::Receiver<Control>,
+    shutdown: &mut watch::Receiver<bool>,
+) -> Woken {
+    tokio::select! {
+        Some(Control::Restart { done }) = control.recv() => {
+            let _ = done.send(());
+            drain_restarts(control);
+            Woken::Restart
+        }
+        _ = shutdown.wait_for(|stop| *stop) => Woken::Shutdown,
+        else => Woken::Shutdown,
+    }
+}
+
+/// Record that an engine process started now.
+fn mark_started(app_state: &AppState) {
+    *app_state
+        .started_at
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
+}
+
+/// Stop polling and clear what described the run that just ended.
+async fn forget_the_run(app_state: &AppState, poller: tokio::task::JoinHandle<()>) {
+    // Wait for the abort to land so a late write cannot clobber the phase.
+    poller.abort();
+    let _ = poller.await;
+    app_state.info.send_replace(None);
+    *app_state
+        .started_at
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
+
+/// Wait for whatever ends this engine's run: it exits, a restart is requested,
+/// the container shuts down, or the server has been empty for the idle limit.
+async fn run_until_event(
+    app_state: &AppState,
+    pid: i32,
+    exits: &mut mpsc::UnboundedReceiver<Exit>,
+    control: &mut mpsc::Receiver<Control>,
+    shutdown: &mut watch::Receiver<bool>,
+) -> Outcome {
+    let mut idle = app_state.settings.idle_stop.map(IdleTimer::new);
+    let mut idle_tick = tokio::time::interval(POLL_EVERY);
+    loop {
+        tokio::select! {
+            Some((exited, how)) = exits.recv() => {
+                if exited == pid {
+                    return Outcome::Exited(how);
+                }
+            }
+            Some(Control::Restart { done }) = control.recv() => return Outcome::Restart(done),
+            _ = shutdown.wait_for(|stop| *stop) => return Outcome::Shutdown,
+            _ = idle_tick.tick(), if idle.is_some() => {
+                let humans = humans_for_idle(app_state);
+                if idle.as_mut().is_some_and(|t| t.observe(Instant::now(), humans)) {
+                    return Outcome::Idle;
+                }
+            }
+        }
+    }
+}
+
+/// Stop the idle engine and wait, asleep, until a restart or a shutdown.
+async fn sleep_until_woken(
+    app_state: &AppState,
+    engine: &mut Engine,
+    exits: &mut mpsc::UnboundedReceiver<Exit>,
+    shutdown: &mut watch::Receiver<bool>,
+    control: &mut mpsc::Receiver<Control>,
+) -> Woken {
+    app_state.set_phase(Phase::Sleeping);
+    info!(
+        "Nobody has been on the server for {} minutes; stopping it. Run /restart in Discord to start it again.",
+        app_state.settings.idle_stop.map_or(0, |d| d.as_secs() / 60)
+    );
+    stop(engine, exits, shutdown, true).await;
+    let woken = wait_for_wake(control, shutdown).await;
+    if woken == Woken::Restart {
+        info!("Waking the server.");
+    }
+    woken
+}
+
 /// Event that ended the current engine run.
 enum Outcome {
     /// The engine exited, with an exit description.
@@ -294,6 +430,8 @@ enum Outcome {
     Restart(tokio::sync::oneshot::Sender<()>),
     /// Container shutdown was requested.
     Shutdown,
+    /// Nobody was on the server for the idle limit.
+    Idle,
 }
 
 /// Print the server configuration on its first boot.
@@ -305,6 +443,12 @@ fn print_startup(app_state: &AppState) {
         crate::config::START_MAP
     );
     info!("Players: {}", crate::config::MAX_PLAYERS);
+    if let Some(limit) = s.idle_stop {
+        info!(
+            "Idle stop: the server stops after {} minutes without players; /restart wakes it.",
+            limit.as_secs() / 60
+        );
+    }
     info!(
         "Steam group: {} (exclusive: {})",
         if s.steam_group_id.is_empty() {
@@ -370,32 +514,19 @@ pub async fn run(
             print_startup(&app_state);
         }
         info!("Server started (pid {}).", engine.pid);
-        *app_state
-            .started_at
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
+        mark_started(&app_state);
         let poller = tokio::spawn(poll_status(app_state.clone(), first_boot));
         first_boot = false;
 
-        let outcome = loop {
-            tokio::select! {
-                Some((pid, how)) = exits.recv() => {
-                    if pid == engine.pid {
-                        break Outcome::Exited(how);
-                    }
-                }
-                Some(Control::Restart { done }) = control.recv() => break Outcome::Restart(done),
-                _ = shutdown.wait_for(|stop| *stop) => break Outcome::Shutdown,
-            }
-        };
-        // Wait for the abort to land so a late write cannot clobber the phase.
-        poller.abort();
-        let _ = poller.await;
-        app_state.info.send_replace(None);
-        *app_state
-            .started_at
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        let outcome = run_until_event(
+            &app_state,
+            engine.pid,
+            &mut exits,
+            &mut control,
+            &mut shutdown,
+        )
+        .await;
+        forget_the_run(&app_state, poller).await;
 
         match outcome {
             Outcome::Shutdown => {
@@ -403,6 +534,21 @@ pub async fn run(
                 info!("Stop requested; shutting the server down.");
                 stop(&mut engine, &mut exits, &mut shutdown, false).await;
                 return 0;
+            }
+            Outcome::Idle => {
+                let woken = sleep_until_woken(
+                    &app_state,
+                    &mut engine,
+                    &mut exits,
+                    &mut shutdown,
+                    &mut control,
+                )
+                .await;
+                if woken == Woken::Shutdown {
+                    app_state.set_phase(Phase::Stopping);
+                    info!("Stop requested while the server was asleep.");
+                    return 0;
+                }
             }
             Outcome::Restart(done) => {
                 app_state.set_phase(Phase::Restarting);
@@ -445,6 +591,58 @@ pub async fn run(
 mod tests {
     use super::*;
     use tokio::sync::oneshot;
+
+    /// The timer fires only after the whole limit of nobody being on, and any
+    /// player, or an unknown count, starts it over.
+    #[test]
+    fn idle_timer_needs_a_continuous_empty_stretch() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let mut timer = IdleTimer::new(Duration::from_secs(100));
+        assert!(!timer.observe(at(0), Some(0)));
+        assert!(!timer.observe(at(99), Some(0)));
+        assert!(timer.observe(at(100), Some(0)));
+        // A player resets it.
+        let mut timer = IdleTimer::new(Duration::from_secs(100));
+        assert!(!timer.observe(at(0), Some(0)));
+        assert!(!timer.observe(at(90), Some(2)));
+        assert!(!timer.observe(at(100), Some(0)));
+        assert!(!timer.observe(at(199), Some(0)));
+        assert!(timer.observe(at(200), Some(0)));
+        // An unknown count is not empty.
+        let mut timer = IdleTimer::new(Duration::from_secs(100));
+        assert!(!timer.observe(at(0), Some(0)));
+        assert!(!timer.observe(at(60), None));
+        assert!(!timer.observe(at(120), Some(0)));
+        assert!(!timer.observe(at(219), Some(0)));
+        assert!(timer.observe(at(220), Some(0)));
+    }
+
+    /// A restart wakes a sleeping server and is confirmed at once; a shutdown
+    /// ends the wait.
+    #[tokio::test]
+    async fn a_sleeping_server_wakes_on_restart_or_shutdown() {
+        let (tx, mut control) = mpsc::channel(4);
+        let (_stop_tx, mut stop) = watch::channel(false);
+        let (done, confirmed) = tokio::sync::oneshot::channel();
+        let (extra, extra_confirmed) = tokio::sync::oneshot::channel();
+        tx.send(Control::Restart { done }).await.unwrap();
+        tx.send(Control::Restart { done: extra }).await.unwrap();
+        assert_eq!(wait_for_wake(&mut control, &mut stop).await, Woken::Restart);
+        assert!(confirmed.await.is_ok());
+        assert!(
+            extra_confirmed.await.is_ok(),
+            "a queued request is covered too"
+        );
+
+        let (_tx, mut control) = mpsc::channel(4);
+        let (stop_tx, mut stop) = watch::channel(false);
+        stop_tx.send_replace(true);
+        assert_eq!(
+            wait_for_wake(&mut control, &mut stop).await,
+            Woken::Shutdown
+        );
+    }
 
     /// An exit of another process is ignored; the right one is reported.
     #[tokio::test]

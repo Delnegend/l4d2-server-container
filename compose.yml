@@ -31,6 +31,7 @@ services:
       - DISCORD_ALLOWED_USERS=${DISCORD_ALLOWED_USERS:-}
       - DISCORD_GUILD_ID=${DISCORD_GUILD_ID:-}
       - MAPS_MAX_TOTAL_MB=${MAPS_MAX_TOTAL_MB:-10240}
+      - IDLE_STOP_MINUTES=${IDLE_STOP_MINUTES:-30}
       # Log detail of l4d2d itself (not the game server); empty keeps the default
       - RUST_LOG=${RUST_LOG:-}
     volumes:

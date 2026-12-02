@@ -6,6 +6,7 @@ use std::env;
 use std::fmt;
 use std::io::Read;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crate::log::fail;
 
@@ -78,6 +79,10 @@ pub struct Settings {
     pub github_token: Option<String>,
     /// Most the custom maps may take up in total, in bytes.
     pub maps_limit_bytes: u64,
+    /// How long the server may stay empty before the game is stopped (a
+    /// `/restart` wakes it). `None` when switched off, or when no Discord bot
+    /// with an allowed user is set up, because then nobody could wake it.
+    pub idle_stop: Option<Duration>,
     /// Optional Discord bot configuration.
     pub discord: Option<Discord>,
 }
@@ -287,6 +292,7 @@ impl fmt::Debug for Settings {
             .field("extra_args", &self.masked_extra_args())
             .field("github_token", &self.github_token.as_ref().map(|_| "***"))
             .field("maps_limit_bytes", &self.maps_limit_bytes)
+            .field("idle_stop", &self.idle_stop)
             .field("discord", &self.discord)
             .finish()
     }
@@ -338,6 +344,21 @@ impl Settings {
         }
         let rcon_password = new_rcon_password()?;
 
+        let idle_minutes = var_or("IDLE_STOP_MINUTES", "30");
+        let idle_minutes = idle_minutes.trim().parse::<u64>().map_err(|_| {
+            fail(&[format!(
+                "IDLE_STOP_MINUTES must be a whole number of minutes (0 turns it off), got '{}'.",
+                idle_minutes.trim()
+            )])
+        })?;
+        let discord = discord_from_lookup(get)?;
+        // Only a bot can wake a stopped server, so without one it stays up.
+        let can_wake = discord
+            .as_ref()
+            .is_some_and(|d| !d.allowed_users.is_empty());
+        let idle_stop = (idle_minutes > 0 && can_wake)
+            .then(|| Duration::from_secs(idle_minutes.saturating_mul(60)));
+
         let maps_limit_mb = var_or("MAPS_MAX_TOTAL_MB", "10240");
         let maps_limit_bytes = match maps_limit_mb.trim().parse::<u64>() {
             Ok(mb) if mb > 0 => mb.saturating_mul(1024 * 1024),
@@ -362,7 +383,8 @@ impl Settings {
             extra_args,
             github_token: get("GITHUB_TOKEN").filter(|t| !t.is_empty()),
             maps_limit_bytes,
-            discord: discord_from_lookup(get)?,
+            idle_stop,
+            discord,
         })
     }
 
@@ -473,6 +495,30 @@ mod tests {
     /// The error text of a load that must fail.
     fn refusal(vars: &[(&str, &str)]) -> String {
         load(vars).err().unwrap_or_default()
+    }
+
+    /// The server stops after 30 empty minutes by default, but only when a bot
+    /// with an allowed user could start it again.
+    #[test]
+    fn idle_stop_needs_someone_who_can_wake_the_server() {
+        let bot = [("DISCORD_TOKEN", "t"), ("DISCORD_ALLOWED_USERS", "123")];
+        assert_eq!(load(&bot).unwrap().idle_stop, Some(Duration::from_mins(30)));
+        let mut vars = bot.to_vec();
+        vars.push(("IDLE_STOP_MINUTES", " 5 "));
+        assert_eq!(load(&vars).unwrap().idle_stop, Some(Duration::from_mins(5)));
+        // Switched off, or nobody could wake it: it stays up.
+        vars.push(("IDLE_STOP_MINUTES", "0"));
+        assert_eq!(load(&vars).unwrap().idle_stop, None);
+        assert_eq!(load(&[]).unwrap().idle_stop, None, "no bot");
+        assert_eq!(
+            load(&[("DISCORD_TOKEN", "t")]).unwrap().idle_stop,
+            None,
+            "nobody allowed"
+        );
+        for bad in ["-1", "soon", "1.5", ""] {
+            let text = refusal(&[("IDLE_STOP_MINUTES", bad)]);
+            assert!(text.contains("IDLE_STOP_MINUTES"), "{bad}: {text}");
+        }
     }
 
     /// The maps limit is one total for all custom maps, in whole megabytes.

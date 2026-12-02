@@ -9,7 +9,7 @@ use tokio::sync::oneshot;
 use tokio::time::timeout;
 
 use crate::discord::Context;
-use crate::state::{AppState, Control};
+use crate::state::{AppState, Control, Phase};
 
 /// Reply that only the admin who ran the command can see: server and player
 /// names stay out of the channel.
@@ -58,7 +58,15 @@ pub(super) async fn restart(
         }
     }
 
-    let reply = ctx.send(private("Stopping the server...")).await?;
+    // An asleep server has nothing to stop: this request just starts it.
+    let waking = phase == Phase::Sleeping;
+    let reply = ctx
+        .send(private(if waking {
+            "Waking the server..."
+        } else {
+            "Stopping the server..."
+        }))
+        .await?;
     if !stop_for_restart(&shared).await? {
         reply
             .edit(
@@ -69,12 +77,14 @@ pub(super) async fn restart(
             .await?;
         return Ok(());
     }
-    reply
-        .edit(
-            ctx,
-            CreateReply::default().content("Server stopped; starting it again..."),
-        )
-        .await?;
+    if !waking {
+        reply
+            .edit(
+                ctx,
+                CreateReply::default().content("Server stopped; starting it again..."),
+            )
+            .await?;
+    }
     let text = wait_until_back(&shared).await;
     reply
         .edit(ctx, CreateReply::default().content(text))

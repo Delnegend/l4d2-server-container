@@ -46,6 +46,9 @@ pub enum Phase {
     Restarting,
     /// The engine exited on its own and is about to be started again.
     Crashed(String),
+    /// Nobody was on the server for a while, so the game was stopped. A
+    /// `/restart` starts it again.
+    Sleeping,
     /// The container is shutting down.
     Stopping,
 }
@@ -59,13 +62,17 @@ impl Phase {
             Self::Running => "Running".into(),
             Self::Restarting => "Restarting".into(),
             Self::Crashed(why) => format!("Crashed ({why}), restarting"),
+            Self::Sleeping => "Sleeping (no players)".into(),
             Self::Stopping => "Shutting down".into(),
         }
     }
 
     /// Whether the supervisor is up and will act on a restart request.
     pub const fn accepts_restart(&self) -> bool {
-        matches!(self, Self::Starting | Self::Running | Self::Crashed(_))
+        matches!(
+            self,
+            Self::Starting | Self::Running | Self::Crashed(_) | Self::Sleeping
+        )
     }
 }
 
@@ -242,6 +249,21 @@ mod tests {
             max_players: 8,
             bots: 0,
         }
+    }
+
+    /// A sleeping server takes a restart request (that is how it wakes) and
+    /// says what it is doing.
+    #[test]
+    fn a_sleeping_server_accepts_a_restart() {
+        assert!(Phase::Sleeping.accepts_restart());
+        assert!(Phase::Sleeping.label().starts_with("Sleeping"));
+        let app = state();
+        app.set_phase(Phase::Sleeping);
+        assert_eq!(
+            app.players_online(),
+            Some(0),
+            "nobody is on a stopped server"
+        );
     }
 
     /// A running server whose query got no answer has an unknown player count.

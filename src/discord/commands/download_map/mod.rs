@@ -48,6 +48,13 @@ enum AutoRestart {
 /// Restarting disconnects everyone, so it only happens on a server known to
 /// be empty: `None` players (the count is unknown) is not empty.
 fn auto_restart(phase: &Phase, players: Option<u8>) -> AutoRestart {
+    // Installing maps is no reason to wake a server nobody is on.
+    if *phase == Phase::Sleeping {
+        return AutoRestart::Skip(
+            "The server is asleep (nobody was on it), so it was not started. The new maps load the next time you run `/restart`."
+                .into(),
+        );
+    }
     if !phase.accepts_restart() {
         return AutoRestart::Skip(format!(
             "The server is {}, so it was not restarted. Run `/restart` once it is up to load the new maps.",
@@ -237,6 +244,14 @@ mod tests {
             panic!("a server with an unknown player count must not be restarted");
         };
         assert!(unknown.contains("unknown"), "{unknown}");
+        // Asleep: an install does not wake it, and the admin is told so.
+        let AutoRestart::Skip(asleep) = auto_restart(&Phase::Sleeping, Some(0)) else {
+            panic!("an install must not wake a sleeping server");
+        };
+        assert!(
+            asleep.contains("asleep") && asleep.contains("/restart"),
+            "{asleep}"
+        );
         // Mid-install, mid-restart or shutting down: leave it alone.
         for phase in [
             Phase::Installing("x".into()),

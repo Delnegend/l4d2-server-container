@@ -201,6 +201,7 @@ fn presence(
         (Phase::Restarting, _) => ("Restarting".into(), Idle),
         (Phase::Crashed(_), _) => ("Crashed, restarting".into(), DoNotDisturb),
         (Phase::Stopping, _) => ("Shutting down".into(), DoNotDisturb),
+        (Phase::Sleeping, _) => ("Sleeping, no players. /restart wakes it".into(), Idle),
     }
 }
 
