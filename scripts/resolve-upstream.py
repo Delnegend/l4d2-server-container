@@ -6,16 +6,9 @@ $GITHUB_OUTPUT. Runnable by hand for the same answer:
 
     GITHUB_TOKEN=$(gh auth token) scripts/resolve-upstream.py
 
-Five things are pinned by an ARG in the Dockerfile, and this is what says
+Four things are pinned by an ARG in the Dockerfile, and this is what says
 whether each one is stale:
 
-  game_manifest        the public manifest id of depot 222861 of app 222860 -
-                       the game itself, ~9.5 GB, 116 977 files.
-  launcher_manifest    the public manifest id of depot 222863 of the same app -
-                       674 files, and the only one of the two that carries
-                       srcds_run. Steam versions the depots independently, so
-                       this is a separate pin rather than a second half of the
-                       first.
   l4dtoolz_version,
   l4dtoolz_build       the newest stable lakwsh/l4dtoolz release that ships the
                        l4dtoolz-<version>-<build>.zip the Dockerfile downloads. A
@@ -48,10 +41,6 @@ import urllib.request
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DOCKERFILE = ROOT / "Dockerfile"
 
-APP_ID = 222860
-# The install is two depots: the game, and the launcher that carries srcds_run.
-GAME_DEPOT = 222861
-LAUNCHER_DEPOT = 222863
 PLUGINS_REPO = "fbef0102/L4D1_2-Plugins"
 L4DTOOLZ_REPO = "lakwsh/l4dtoolz"
 BLOCK_LOGON_REPO = "blueblur0730/modified-plugins"
@@ -159,17 +148,6 @@ def latest_block_logon() -> tuple[str, str]:
     )
 
 
-def depot_manifest(depot: int) -> str:
-    """Public manifest id of one depot of the dedicated server app.
-
-    There is no build number to read without a Steam Web API key; the manifest
-    gid is the same signal, and it is exactly what the entrypoint pins. This is
-    an unauthenticated proxy for Steam's own IStoreService/GetAppInfo.
-    """
-    info = json.loads(fetch(f"https://api.steamcmd.net/v1/info/{APP_ID}"))["data"][str(APP_ID)]
-    return str(info["depots"][str(depot)]["manifests"]["public"]["gid"])
-
-
 def alliedmods_drop(host: str, drop: str, name: str, branch: str) -> str:
     """The filename AlliedModders' `<name>-latest-linux` redirect points at."""
     return fetch(f"https://{host}/{drop}/{branch}/{name}-latest-linux")
@@ -181,8 +159,6 @@ def main() -> None:
     version, build = latest_l4dtoolz()
     ref = plugins_head()
     block_tag, block_asset = latest_block_logon()
-    game = depot_manifest(GAME_DEPOT)
-    launcher = depot_manifest(LAUNCHER_DEPOT)
 
     pinned = {
         "L4DTOOLZ_VERSION": arg("L4DTOOLZ_VERSION"),
@@ -190,8 +166,6 @@ def main() -> None:
         "L4D_PLUGINS_REF": arg("L4D_PLUGINS_REF"),
         "BLOCK_LOGON_RELEASE": arg("BLOCK_LOGON_RELEASE"),
         "BLOCK_LOGON_ASSET": arg("BLOCK_LOGON_ASSET"),
-        "GAME_MANIFEST": arg("GAME_MANIFEST"),
-        "LAUNCHER_MANIFEST": arg("LAUNCHER_MANIFEST"),
     }
     latest = {
         "L4DTOOLZ_VERSION": version,
@@ -199,8 +173,6 @@ def main() -> None:
         "L4D_PLUGINS_REF": ref,
         "BLOCK_LOGON_RELEASE": block_tag,
         "BLOCK_LOGON_ASSET": block_asset,
-        "GAME_MANIFEST": game,
-        "LAUNCHER_MANIFEST": launcher,
     }
 
     stale = [
@@ -210,8 +182,6 @@ def main() -> None:
     ]
 
     out = {
-        "game_manifest": game,
-        "launcher_manifest": launcher,
         "l4dtoolz_version": version,
         "l4dtoolz_build": build,
         "plugins_ref": ref,

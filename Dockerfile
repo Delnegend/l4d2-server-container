@@ -23,17 +23,6 @@ ARG DEBIAN_IMAGE=debian:trixie-slim
 ARG RUST_IMAGE=docker.io/library/rust:1.100-slim-trixie
 ARG SERVER_VERSION=dev
 
-ARG APP_ID=222860
-# 222861 is the linux dedicated server: 116 977 files, ~9.5 GB. 222863 is 674
-# files, the launcher. The SDK depot is not selected: -os linux never picks it.
-ARG GAME_DEPOT=222861
-ARG GAME_MANIFEST=4827977561765481436
-ARG LAUNCHER_DEPOT=222863
-ARG LAUNCHER_MANIFEST=6079433755941992120
-
-ARG DEPOT_DOWNLOADER_VERSION=3.4.0
-ARG MAX_DOWNLOADS=16
-
 # AlliedModders release branch for BOTH MetaMod:Source and SourceMod (1.12 stable)
 ARG SOURCEMOD_BRANCH=1.12
 ARG L4DTOOLZ_VERSION=2.5.1

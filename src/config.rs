@@ -96,8 +96,6 @@ pub struct Settings {
     pub admin_users: String,
     /// Additional engine arguments.
     pub extra_args: String,
-    /// Description of the installed game manifest.
-    pub game_manifest: String,
     /// Optional GitHub API token.
     pub github_token: Option<String>,
     /// Most the custom maps may take up in total, in bytes.
@@ -311,7 +309,6 @@ impl fmt::Debug for Settings {
             .field("steam_group_exclusive", &self.steam_group_exclusive)
             .field("admin_users", &self.admin_users)
             .field("extra_args", &self.masked_extra_args())
-            .field("game_manifest", &self.game_manifest)
             .field("github_token", &self.github_token.as_ref().map(|_| "***"))
             .field("maps_limit_bytes", &self.maps_limit_bytes)
             .field("discord", &self.discord)
@@ -407,7 +404,6 @@ impl Settings {
             steam_group_exclusive,
             admin_users: var_or("ADMIN_USERS", ""),
             extra_args,
-            game_manifest: var_or("GAME_MANIFEST", ""),
             github_token: get("GITHUB_TOKEN").filter(|t| !t.is_empty()),
             maps_limit_bytes,
             discord: discord_from_lookup(get)?,

@@ -51,9 +51,6 @@ pub async fn run(app_state: &AppState) -> Result<(), String> {
     );
 
     ensure_server_files(app_state).await?;
-    if !s.game_manifest.is_empty() {
-        info!("Game manifest: {}.", s.game_manifest);
-    }
 
     let game_dir = setup_game_files(&s.data_dir)
         .map_err(|e| fail(&[format!("Could not prepare {}: {e:#}", s.data_dir.display())]))?;

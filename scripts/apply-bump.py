@@ -3,7 +3,7 @@
 
 Run by the update workflow after scripts/resolve-upstream.py reports a stale pin:
 
-    scripts/apply-bump.py --game-manifest 4827977561765481436
+    scripts/apply-bump.py --l4dtoolz-version 2.5.1 --l4dtoolz-build 2155
 
 Only the ARGs named on the command line are touched. The documentation table in
 docs/architecture.md is updated alongside to keep the documented defaults in sync.
@@ -62,8 +62,6 @@ def set_doc_table(names: list[str], values: list[str]) -> bool:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--game-manifest")
-    parser.add_argument("--launcher-manifest")
     parser.add_argument("--plugins-ref")
     parser.add_argument("--l4dtoolz-version")
     parser.add_argument("--l4dtoolz-build")
@@ -91,12 +89,6 @@ def main() -> None:
         changed |= set_doc_table(
             ["BLOCK_LOGON_RELEASE", "BLOCK_LOGON_ASSET"], [args.block_logon_release, args.block_logon_asset]
         )
-    if args.game_manifest:
-        changed |= set_dockerfile_arg("GAME_MANIFEST", args.game_manifest)
-        changed |= set_doc_table(["GAME_MANIFEST"], [args.game_manifest])
-    if args.launcher_manifest:
-        changed |= set_dockerfile_arg("LAUNCHER_MANIFEST", args.launcher_manifest)
-        changed |= set_doc_table(["LAUNCHER_MANIFEST"], [args.launcher_manifest])
 
     if not changed:
         raise SystemExit("apply-bump: nothing to bump")

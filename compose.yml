@@ -34,9 +34,6 @@ services:
       - MAPS_MAX_TOTAL_MB=${MAPS_MAX_TOTAL_MB:-10240}
       # Log detail of l4d2d itself (not the game server); empty keeps the default
       - RUST_LOG=${RUST_LOG:-}
-      # GAME_MANIFEST is deliberately absent here: an empty interpolation
-      # default would override the value the image bakes in. The image's ARG
-      # is the default and the .env file above is the override.
     volumes:
       # Server files, persistent configuration, custom maps, and logs.
       - ./data:/data
