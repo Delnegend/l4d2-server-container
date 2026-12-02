@@ -1,0 +1,93 @@
+# Known advisories we accept for now, each until 2027-03-02, when this file
+# should be revisited (an expired entry makes the scan fail again).
+#
+# All of them are in the copies of rustls, rustls-webpki and chrono that the
+# Discord library (serenity 0.12.5, via poise 0.7.1) pulls in. 0.12.5 is the
+# last 0.12 release and still depends on rustls 0.22, so `cargo update` cannot
+# move them; the real fix is a newer serenity.
+#
+# That old rustls is only used for the bot's connection to Discord's gateway.
+# The TLS settings there are the library defaults: no certificate revocation
+# lists, no certificate compression, no session printing. So the revocation
+# list and compression advisories cannot be reached, and the rest need someone
+# to be intercepting the connection to Discord.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0104"
+ignoreUntil = 2027-03-02
+reason = "Panic when parsing a revocation list. No revocation lists are loaded."
+
+[[IgnoredVulns]]
+id = "GHSA-82j2-j2ch-gfr8"
+ignoreUntil = 2027-03-02
+reason = "Alias of RUSTSEC-2026-0104."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0049"
+ignoreUntil = 2027-03-02
+reason = "Revocation lists matched wrongly. No revocation lists are loaded."
+
+[[IgnoredVulns]]
+id = "GHSA-pwjx-qhcg-rvj4"
+ignoreUntil = 2027-03-02
+reason = "Alias of RUSTSEC-2026-0049."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0098"
+ignoreUntil = 2027-03-02
+reason = "Name-constraint slip, needs a malicious certificate chain."
+
+[[IgnoredVulns]]
+id = "GHSA-965h-392x-2mh5"
+ignoreUntil = 2027-03-02
+reason = "Alias of RUSTSEC-2026-0098."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0099"
+ignoreUntil = 2027-03-02
+reason = "Name-constraint slip, needs a malicious certificate chain."
+
+[[IgnoredVulns]]
+id = "GHSA-xgp8-3hg3-c2mh"
+ignoreUntil = 2027-03-02
+reason = "Alias of RUSTSEC-2026-0099."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0382"
+ignoreUntil = 2027-03-02
+reason = "May accept a distrusted intermediate certificate; needs interception of the connection to Discord."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0346"
+ignoreUntil = 2027-03-02
+reason = "TLS secrets show up if a session is printed with Debug. Nothing prints one."
+
+[[IgnoredVulns]]
+id = "GHSA-c8m5-c952-6cm4"
+ignoreUntil = 2027-03-02
+reason = "Alias of RUSTSEC-2026-0346."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0349"
+ignoreUntil = 2027-03-02
+reason = "A fake server reply can downgrade later connections; needs interception."
+
+[[IgnoredVulns]]
+id = "GHSA-w44r-93j7-qv28"
+ignoreUntil = 2027-03-02
+reason = "Alias of RUSTSEC-2026-0349."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0348"
+ignoreUntil = 2027-03-02
+reason = "Huge memory from compressed certificates. That feature is not switched on."
+
+[[IgnoredVulns]]
+id = "GHSA-h2v8-394m-p7vv"
+ignoreUntil = 2027-03-02
+reason = "Alias of RUSTSEC-2026-0348."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+ignoreUntil = 2027-03-02
+reason = "chrono is unmaintained (a notice, not a flaw). It is only used inside serenity."
