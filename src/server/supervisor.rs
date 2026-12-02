@@ -304,12 +304,7 @@ fn print_startup(app_state: &AppState) {
         s.port,
         crate::config::START_MAP
     );
-    info!("Mode: {}", s.mode.as_str());
-    info!(
-        "Players: {} (SERVER_MODE={})",
-        s.max_players,
-        s.mode.as_str()
-    );
+    info!("Players: {}", crate::config::MAX_PLAYERS);
     info!(
         "Steam group: {} (exclusive: {})",
         if s.steam_group_id.is_empty() {

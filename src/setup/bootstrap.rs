@@ -2,7 +2,6 @@
 //! files on the volume, link the mod overlay, write admins and server.cfg.
 //! A straight port of what entrypoint.py used to do.
 
-use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{BufReader, Read, Write as _};
@@ -15,7 +14,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 
-use crate::config::{Mode, Settings};
+use crate::config::Settings;
 use crate::log::fail;
 use crate::net::download::{self, human_size};
 use crate::state::{AppState, Phase};
@@ -30,17 +29,6 @@ const SUMS_FILE: &str = "sha256sums.txt";
 /// unpacked. If it is still there at the next start, the unpacking was cut
 /// short and the install cannot be trusted.
 const INSTALLING_MARKER: &str = ".installing";
-
-/// Overlay files used only by the eight-player mode.
-const EIGHT_PLAYER_FILES: &[&str] = &[
-    "l4dtoolz.so",
-    "l4dtoolz.vdf",
-    "l4dmultislots.smx",
-    "l4d_CreateSurvivorBot.smx",
-    "l4d_unreservelobby.smx",
-    "l4d_CreateSurvivorBot.txt",
-    "l4dmultislots.phrases.txt",
-];
 
 /// Install server files and prepare the game configuration before startup.
 pub async fn run(app_state: &AppState) -> Result<(), String> {
@@ -552,51 +540,17 @@ fn setup_game_files(data_dir: &Path) -> Result<PathBuf> {
     Ok(game_dir)
 }
 
-/// Every symlink under `dir` (not following linked directories).
-fn symlinks_under(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        match entry.file_type() {
-            Ok(t) if t.is_symlink() => out.push(path),
-            Ok(t) if t.is_dir() => symlinks_under(&path, out),
-            _ => {}
-        }
-    }
-}
-
-/// Remove links into the overlay, optionally only those with a given name.
-fn unlink_overlay_links(addons: &Path, overlay: &Path, only: Option<&HashSet<&str>>) -> Result<()> {
-    let mut links = Vec::new();
-    symlinks_under(addons, &mut links);
-    for link in links {
-        let name = link.file_name().unwrap_or_default().to_string_lossy();
-        if only.is_some_and(|names| !names.contains(name.as_ref())) {
-            continue;
-        }
-        if fs::read_link(&link).is_ok_and(|target| target.starts_with(overlay)) {
-            fs::remove_file(&link)?;
-        }
-    }
-    Ok(())
-}
-
 /// Mirror `src` into `dst`: real directories, symlinked files.
-fn link_overlay_tree(src: &Path, dst: &Path, exclude: &HashSet<&str>) -> Result<()> {
+fn link_overlay_tree(src: &Path, dst: &Path) -> Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let name = entry.file_name();
-        if exclude.contains(name.to_string_lossy().as_ref()) {
-            continue;
-        }
         let src_path = entry.path();
         let target = dst.join(&name);
         let file_type = entry.file_type()?;
         if file_type.is_dir() {
-            link_overlay_tree(&src_path, &target, exclude)?;
+            link_overlay_tree(&src_path, &target)?;
         } else {
             if target.symlink_metadata().is_ok() {
                 fs::remove_file(&target)?;
@@ -607,48 +561,23 @@ fn link_overlay_tree(src: &Path, dst: &Path, exclude: &HashSet<&str>) -> Result<
     Ok(())
 }
 
-/// Configure overlay links and administrators for the selected mode.
+/// Link the mod overlay into `addons/`, copy the plugin's first-run settings
+/// and write the administrator list.
 fn setup_mods(s: &Settings, game_dir: &Path) -> Result<()> {
     let addons = game_dir.join("addons");
     let overlay_addons = s.overlay_dir.join("left4dead2/addons");
-
-    if s.mode == Mode::Vanilla {
-        info!("SERVER_MODE is 'vanilla': running pure 4-player server without mods.");
-        if addons.is_dir() {
-            unlink_overlay_links(&addons, &s.overlay_dir, None)?;
-        }
-        return Ok(());
-    }
-    if s.mode == Mode::SourceMod {
-        info!(
-            "SERVER_MODE is 'sourcemod': running 4-player server with SourceMod and admin tools."
-        );
-    } else {
-        info!("SERVER_MODE is '8players': running 8-player server with full mod stack.");
-    }
-
-    let mut exclude: HashSet<&str> = HashSet::new();
-    if s.mode == Mode::SourceMod {
-        exclude.extend(EIGHT_PLAYER_FILES);
-    }
-    // Clean up links the current mode leaves out, from a previous run.
-    if !exclude.is_empty() && addons.is_dir() {
-        unlink_overlay_links(&addons, &s.overlay_dir, Some(&exclude))?;
-    }
     if overlay_addons.is_dir() {
-        link_overlay_tree(&overlay_addons, &addons, &exclude)?;
+        link_overlay_tree(&overlay_addons, &addons)?;
     }
 
-    if s.mode == Mode::EightPlayers {
-        let src = s
-            .overlay_dir
-            .join("left4dead2/cfg/sourcemod/l4dmultislots.cfg");
-        let sm_cfg = game_dir.join("cfg/sourcemod");
-        let dst = sm_cfg.join("l4dmultislots.cfg");
-        if src.is_file() && !dst.exists() {
-            fs::create_dir_all(&sm_cfg)?;
-            fs::copy(&src, &dst)?;
-        }
+    let src = s
+        .overlay_dir
+        .join("left4dead2/cfg/sourcemod/l4dmultislots.cfg");
+    let sm_cfg = game_dir.join("cfg/sourcemod");
+    let dst = sm_cfg.join("l4dmultislots.cfg");
+    if src.is_file() && !dst.exists() {
+        fs::create_dir_all(&sm_cfg)?;
+        fs::copy(&src, &dst)?;
     }
 
     if !s.admin_users.is_empty() {
@@ -783,7 +712,7 @@ fn setup_config(s: &Settings, game_dir: &Path) -> Result<(), String> {
     let mut sources: Vec<PathBuf> = Vec::new();
     let default_custom = PathBuf::from("/defaults/server_custom.cfg");
     let non_empty = |p: &Path| fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > 0);
-    if s.mode == Mode::EightPlayers && non_empty(&default_custom) {
+    if non_empty(&default_custom) {
         sources.push(default_custom);
     }
     if non_empty(&custom_cfg) {

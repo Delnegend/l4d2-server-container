@@ -114,7 +114,6 @@ pub async fn status(ctx: Context<'_>) -> Result<()> {
         ))
         .color(color)
         .field("State", phase.label(), true)
-        .field("Mode", s.mode.as_str(), true)
         .field("Uptime", uptime.unwrap_or_else(|| "-".into()), true);
     match &info {
         Some(i) => {

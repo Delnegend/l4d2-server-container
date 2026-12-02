@@ -22,27 +22,9 @@ const PASSWORD_ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrs
 /// Engine arguments whose following value is a secret and is never logged.
 const SECRET_ARGS: &[&str] = &["rcon_password", "sv_password", "password"];
 
-/// Supported server configurations.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    /// Eight-player server with the full mod stack.
-    EightPlayers,
-    /// Four-player server with administrative mods.
-    SourceMod,
-    /// Unmodified four-player server.
-    Vanilla,
-}
-
-impl Mode {
-    /// Return the environment representation of this mode.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::EightPlayers => "8players",
-            Self::SourceMod => "sourcemod",
-            Self::Vanilla => "vanilla",
-        }
-    }
-}
+/// The most players the server takes: the `+maxplayers` argument and the
+/// `sv_maxplayers` cvar.
+pub const MAX_PLAYERS: u8 = 8;
 
 /// Credentials and access restrictions for the Discord bot.
 #[derive(Clone)]
@@ -73,10 +55,6 @@ pub struct Settings {
     pub data_dir: PathBuf,
     /// Directory containing the mod overlay.
     pub overlay_dir: PathBuf,
-    /// Selected server configuration.
-    pub mode: Mode,
-    /// Maximum player count passed to the engine.
-    pub max_players: String,
     /// Game server port.
     pub port: u16,
     /// Name shown in the server browser (`hostname`).
@@ -298,8 +276,6 @@ impl fmt::Debug for Settings {
         f.debug_struct("Settings")
             .field("data_dir", &self.data_dir)
             .field("overlay_dir", &self.overlay_dir)
-            .field("mode", &self.mode)
-            .field("max_players", &self.max_players)
             .field("port", &self.port)
             .field("server_name", &self.server_name)
             .field("steam_port", &self.steam_port)
@@ -331,22 +307,6 @@ impl Settings {
     /// Returns a ready-to-print message naming the first setting that is invalid.
     pub fn from_lookup(get: &dyn Fn(&str) -> Option<String>) -> Result<Self, String> {
         let var_or = |key: &str, default: &str| get(key).unwrap_or_else(|| default.to_string());
-        let raw_mode = var_or("SERVER_MODE", "8players").trim().to_lowercase();
-        let mode = match raw_mode.as_str() {
-            "8players" => Mode::EightPlayers,
-            "sourcemod" => Mode::SourceMod,
-            "vanilla" => Mode::Vanilla,
-            _ => {
-                return Err(fail(&[
-                    format!("Invalid SERVER_MODE: '{raw_mode}'."),
-                    String::new(),
-                    "Valid options:".into(),
-                    "  - '8players'  : 8-player co-op with full mod stack (default)".into(),
-                    "  - 'sourcemod' : 4-player server with SourceMod and admin tools".into(),
-                    "  - 'vanilla'   : pure 4-player vanilla server without mods".into(),
-                ]));
-            }
-        };
 
         let extra_args = var_or("EXTRA_ARGS", "");
         check_extra_args(&extra_args)?;
@@ -378,8 +338,6 @@ impl Settings {
         }
         let rcon_password = new_rcon_password()?;
 
-        let default_players = if mode == Mode::EightPlayers { "8" } else { "4" };
-
         let maps_limit_mb = var_or("MAPS_MAX_TOTAL_MB", "10240");
         let maps_limit_bytes = match maps_limit_mb.trim().parse::<u64>() {
             Ok(mb) if mb > 0 => mb.saturating_mul(1024 * 1024),
@@ -393,8 +351,6 @@ impl Settings {
         Ok(Self {
             data_dir: PathBuf::from(var_or("DATA_DIR", "/data")),
             overlay_dir: PathBuf::from(var_or("OVERLAY_DIR", "/opt/l4d2-overlay")),
-            mode,
-            max_players: var_or("MAX_PLAYERS", default_players),
             port,
             server_name,
             steam_port: var_or("STEAM_PORT", "26901"),
@@ -460,7 +416,7 @@ impl Settings {
             "+map".to_string(),
             START_MAP.to_string(),
             "+maxplayers".to_string(),
-            self.max_players.clone(),
+            MAX_PLAYERS.to_string(),
         ]);
         cmd.extend(shlex::split(&self.extra_args).unwrap_or_default());
         cmd

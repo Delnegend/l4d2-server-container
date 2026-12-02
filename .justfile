@@ -57,10 +57,6 @@ config:
 build:
     {{engine}} build {{build_args}} {{extra_build_args}} -t {{local_tag}} .
 
-# Build the vanilla 4-player server without mods.
-build-vanilla:
-    {{engine}} build --target vanilla {{build_args}} {{extra_build_args}} -t localhost/l4d2:vanilla .
-
 # Run the locally built image with compose, recreating the container.
 up: build
     #!/usr/bin/env bash

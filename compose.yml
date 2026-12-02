@@ -20,7 +20,6 @@ services:
     environment:
       - PORT=${PORT:-27015}
       - STEAM_PORT=${STEAM_PORT:-26901}
-      - SERVER_MODE=${SERVER_MODE:-8players}
       - SERVER_NAME=${SERVER_NAME:-Left 4 Dead 2 Dedicated Server}
       - SERVER_PASSWORD=${SERVER_PASSWORD:-}
       - STEAM_GROUP_ID=${STEAM_GROUP_ID:-}

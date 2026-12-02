@@ -10,10 +10,8 @@
 #   daemon   - compiles l4d2d, the Rust init that installs, supervises and
 #              exposes the server over Discord (source in src/)
 #   mods     - stages the 8-player mod overlay independently for cache efficiency
-#   vanilla  - FROM base, adds l4d2d and configuration (vanilla 4-player server)
-#   server   - FROM vanilla, adds the mod overlay (published 8-player default server)
-#   podman build --target vanilla -t l4d2:vanilla .
-#   podman build --target server  -t l4d2:latest  .
+#   server   - FROM base, adds the overlay, l4d2d and the config (the published image)
+#   podman build -t l4d2:latest .
 #
 # Docs: docs/architecture.md, docs/configuration.md, docs/eight-players.md,
 #       docs/troubleshooting.md, docs/maintenance.md, docs/discord.md
@@ -175,40 +173,23 @@ RUN set -eux; \
 COPY assets/l4dmultislots.cfg /opt/l4d2-overlay/left4dead2/cfg/sourcemod/l4dmultislots.cfg
 
 # ===========================================================================
-# vanilla - base + l4d2d + config template (clean 4-player vanilla)
+# server - base + 8-player mod overlay + l4d2d (the published image)
 # ===========================================================================
-FROM base AS vanilla
-
-ARG SERVER_VERSION
-
-LABEL description="Left 4 Dead 2 Dedicated Server, vanilla 4-player"
-LABEL org.opencontainers.image.version="${SERVER_VERSION}"
-
-COPY --from=daemon /l4d2d /usr/local/bin/l4d2d
-COPY assets/server.cfg.template /defaults/server.cfg.template
-
-USER steam
-WORKDIR /data
-
-# l4d2d is PID 1: it reaps orphans and turns SIGTERM into a clean shutdown.
-ENTRYPOINT ["/usr/local/bin/l4d2d"]
-
-# ===========================================================================
-# server - vanilla + 8-player mod overlay (published default image)
-# ===========================================================================
-FROM vanilla AS server
+FROM base AS server
 
 ARG SERVER_VERSION
 
 LABEL description="Left 4 Dead 2 Dedicated Server with SourceMod/MetaMod, l4dtoolz and 8 player slots"
 LABEL org.opencontainers.image.version="${SERVER_VERSION}"
 
-USER root
-
+# The overlay changes rarely and the daemon often, so the daemon goes last.
 COPY --from=mods --chown=steam:steam /opt/l4d2-overlay /opt/l4d2-overlay
+COPY assets/server.cfg.template /defaults/server.cfg.template
 COPY assets/server_custom.cfg /defaults/server_custom.cfg
+COPY --from=daemon /l4d2d /usr/local/bin/l4d2d
 
 USER steam
 WORKDIR /data
 
+# l4d2d is PID 1: it reaps orphans and turns SIGTERM into a clean shutdown.
 ENTRYPOINT ["/usr/local/bin/l4d2d"]
