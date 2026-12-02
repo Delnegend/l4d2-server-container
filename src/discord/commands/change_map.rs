@@ -15,6 +15,7 @@ use serenity::{
 };
 
 use super::loaded::{Live, Loaded, is_loaded};
+use super::restart;
 use super::screen::{MENU_MAX, Parts, button, paged, paging_buttons};
 use super::session::{Session, View, run_session};
 use crate::discord::{Context, GREEN, YELLOW, clip};
@@ -293,7 +294,15 @@ impl Session<'_> {
         let label = names::join_label(&c.title, &ch.name);
         let app_state = &self.ctx.data().app_state;
         let phase = app_state.phase.borrow().clone();
-        if phase != Phase::Running {
+        if phase == Phase::Sleeping {
+            // Nobody was on it, so waking it costs no one their game.
+            self.show("The server was asleep because nobody was on it. Waking it...")
+                .await;
+            if let Err(why) = restart::wake(app_state).await {
+                self.finish(false, format!("Could not wake the server: {why}."));
+                return;
+            }
+        } else if phase != Phase::Running {
             self.finish(
                 false,
                 format!(
