@@ -56,7 +56,7 @@ async fn main() -> ExitCode {
     };
     let discord = settings.discord.clone();
     let (app_state, control_rx) = AppState::new(settings);
-    let shared = Arc::new(app_state);
+    let app_state = Arc::new(app_state);
 
     // SIGTERM (container stop) and SIGINT (Ctrl+C) both mean "shut down".
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -84,13 +84,13 @@ async fn main() -> ExitCode {
     });
 
     if let Some(discord) = discord {
-        tokio::spawn(discord::run(discord, shared.clone()));
+        tokio::spawn(discord::run(discord, app_state.clone()));
     } else {
         info!("DISCORD_TOKEN is not set; the bot is off.");
     }
 
     tokio::select! {
-        result = setup::bootstrap::run(&shared) => {
+        result = setup::bootstrap::run(&app_state) => {
             if let Err(error) = result {
                 error!("{error}");
                 return ExitCode::FAILURE;
@@ -103,12 +103,12 @@ async fn main() -> ExitCode {
     }
 
     tokio::select! {
-        () = maps::names::init(&shared) => {}
+        () = maps::names::init(&app_state) => {}
         _ = shutdown_rx.wait_for(|stop| *stop) => {
             info!("Stop requested while reading map names; exiting.");
             return ExitCode::SUCCESS;
         }
     }
-    let code = server::supervisor::run(shared, control_rx, shutdown_rx).await;
+    let code = server::supervisor::run(app_state, control_rx, shutdown_rx).await;
     ExitCode::from(u8::try_from(code).unwrap_or(1))
 }
