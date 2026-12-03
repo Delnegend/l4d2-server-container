@@ -265,17 +265,6 @@ fn check_extra_args(extra_args: &str) -> Result<(), String> {
     reject_flag(
         &tokens,
         &shown,
-        "-insecure",
-        &[
-            "It disables the Steam/VAC layer, after which the server answers no A2S",
-            "queries at all (INFO, PLAYER and RULES are silently dropped). The server",
-            "then never appears in the server browser or in the Steam group server",
-            "list, while direct 'connect <ip>' keeps working.",
-        ],
-    )?;
-    reject_flag(
-        &tokens,
-        &shown,
         "-nomaster",
         &[
             "It stops the server registering with the Steam master server, so it can",
@@ -466,6 +455,11 @@ impl Settings {
             "-game",
             "left4dead2",
             "-console",
+            // VAC (Valve Anti-Cheat) off: the Linux client crashes often on
+            // VAC servers, and Proton clients must drop their mods to join
+            // one. The server still reaches Steam, answers A2S queries and is
+            // listed in the Steam group list, all checked on a real server.
+            "-insecure",
             "-port",
         ]
         .iter()
@@ -595,6 +589,7 @@ mod tests {
             let command = settings.srcds_command(mode);
             let at = command.iter().position(|a| a == "+maxplayers").unwrap();
             assert_eq!(command[at + 1], cap);
+            assert_eq!(command.iter().filter(|a| *a == "-insecure").count(), 1);
         }
     }
 
@@ -618,8 +613,6 @@ mod tests {
     #[test]
     fn extra_args_guards_see_through_quoting() {
         for args in [
-            "-insecure",
-            "\"-insecure\"",
             "'-nomaster'",
             "-foo -lan",
             "+sv_lan 1",
@@ -630,13 +623,7 @@ mod tests {
             let text = refusal(&[("EXTRA_ARGS", args)]);
             assert!(text.contains("EXTRA_ARGS"), "{args} was accepted");
         }
-        for args in [
-            "",
-            "-insecureish",
-            "+sv_lan 0",
-            "+sv_lan",
-            "+map c2m1_highway",
-        ] {
+        for args in ["", "-insecure", "+sv_lan 0", "+sv_lan", "+map c2m1_highway"] {
             assert!(load(&[("EXTRA_ARGS", args)]).is_ok(), "{args} was refused");
         }
         let text = refusal(&[("EXTRA_ARGS", "+sv_password \"hunter2")]);
@@ -653,7 +640,7 @@ mod tests {
         );
         assert_eq!(mask_secret_args("+map x"), "+map x");
         assert_eq!(mask_secret_args("+rcon_password \"open"), "<unreadable>");
-        let text = refusal(&[("EXTRA_ARGS", "-insecure +rcon_password hunter2")]);
+        let text = refusal(&[("EXTRA_ARGS", "-lan +rcon_password hunter2")]);
         assert!(text.contains("+rcon_password ***"));
         assert!(!text.contains("hunter2"));
         let settings = load(&[("EXTRA_ARGS", "+sv_password hunter2")]).unwrap();

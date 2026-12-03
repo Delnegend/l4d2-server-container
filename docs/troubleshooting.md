@@ -64,7 +64,6 @@ EOF
 
 | Cause | Symptom | Fix |
 |---|---|---|
-| `-insecure` in `EXTRA_ARGS` | No A2S reply at all; direct connect still works | Remove it. It is refused at startup, see [Rejected flags](#rejected-flags). |
 | `-nomaster` in `EXTRA_ARGS` | No A2S reply; never registers with the master server | Remove it. |
 | `sv_lan 1` | No master server heartbeat, no Steam auth | Leave `sv_lan` at `0` (the value `l4d2d` writes). |
 | No inbound UDP `27015` (firewall, missing port forward) | A2S works locally but not from the internet | Forward UDP `27015` and `STEAM_PORT` (default `26901`) to the host. |
@@ -72,15 +71,6 @@ EOF
 | `STEAM_GROUP_EXCLUSIVE=1` | Server hidden until one player joins it from a lobby | Set it to `0` for immediate visibility. |
 | `SERVER_PASSWORD` set | Players are prompted, and L4D2 can hang on that prompt | Leave `SERVER_PASSWORD` empty. |
 | Host networking in use but the port is already bound | The server starts, nothing is reachable | Run `ss -lunp \| grep 27015`: the game port must be free. |
-
-Why `-insecure` is fatal:
-
-- It is a server launch option that turns off the Steam/VAC layer (Valve's
-  anti-cheat and authentication).
-- The engine then drops every A2S query, so no browser can find the server.
-- The game port still accepts connections, which is why the server looks healthy.
-- It has no use on a public dedicated server; it exists to load unsigned
-  modules into a listen server.
 
 ## Rejected flags
 
@@ -90,7 +80,6 @@ Rather than start an invisible server, `l4d2d` refuses to launch (exit code
 
 | Flag | Why it is refused |
 |---|---|
-| `-insecure` | Disables the Steam/VAC layer, after which the server answers no A2S queries at all (`INFO`, `PLAYER` and `RULES` are silently dropped). |
 | `-nomaster` | Stops the server registering with the Steam master server, so it can never be discovered. |
 | `-lan` | LAN mode disables the master server heartbeat and Steam authentication. |
 | `sv_lan 1` / `+sv_lan 1` | Same as above: local network only. Any non-zero value is refused. |
@@ -126,7 +115,7 @@ Lines that look alarming and are not:
 | `maxplayers set to 18` | The engine's hard-coded client limit. It overwrote whatever was requested; see [eight-players.md](eight-players.md). |
 | `Unable to load plugin "addons/metamod/bin/linux64/server"` | Expected. The image removes the 64-bit MetaMod module because the engine is a 32-bit build. |
 | `Unknown command "mat_bloom_scalefactor_scalar"` | The engine asking for a console variable from its own config. |
-| `S_API FAIL SteamAPI_Init() failed; create pipe failed` | The first Steam init attempt, before the real one. Followed by `VAC secure mode is activated` and `Connection to Steam servers successful`. |
+| `S_API FAIL SteamAPI_Init() failed; create pipe failed` | The first Steam init attempt, before the real one. Followed by `VAC secure mode disabled` (VAC is off on purpose) and `Connection to Steam servers successful`. |
 | `Couldn't find any entities named fire13_timer…` | Map script bookkeeping during load. Normal. |
 | `Parent cvar in server.dll not allowed` | Engine chattiness. |
 | `Server is hibernating` | L4D2 hibernates when empty. It still answers A2S, so it stays listed. |

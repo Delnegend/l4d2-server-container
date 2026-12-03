@@ -217,7 +217,7 @@ fn print_self_check_failure(port: u16) {
          the Steam group server list. Direct 'connect <ip>:{port}' still\n\
          works, so this failure is otherwise silent.\n\n\
          Common causes:\n  \
-         - '-insecure' or '-nomaster' in EXTRA_ARGS\n  \
+         - '-nomaster' in EXTRA_ARGS\n  \
          - sv_lan set to 1\n  \
          - inbound UDP {port} blocked by a firewall or missing port forward\n\
          ==================================================\n"

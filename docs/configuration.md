@@ -90,13 +90,22 @@ Leave it empty. L4D2 has a long-standing bug where the password prompt hangs
 when `sv_allow_lobby_connect_only` is `0`, which is what `l4d2d` writes.
 `l4d2d` logs a warning when the variable is not empty.
 
+## VAC is off
+
+`l4d2d` always starts the server with `-insecure`, which turns VAC (Valve
+Anti-Cheat) off. Why: the Linux game client crashes often on VAC servers, and
+the Windows client under Proton makes players disable their mods to join one.
+Normal: the log says `VAC secure mode disabled`, and the server still answers
+queries and shows in the Steam group list. There is no setting to turn VAC back
+on.
+
 ## Rejected flags in EXTRA_ARGS
 
-The server refuses to start if `EXTRA_ARGS` contains `-insecure`, `-nomaster`,
-`-lan` or `sv_lan 1`: each keeps the server out of the public list. Details:
+The server refuses to start if `EXTRA_ARGS` contains `-nomaster`, `-lan` or
+`sv_lan 1`: each keeps the server out of the public list. Details:
 [troubleshooting.md](troubleshooting.md#rejected-flags).
 
-- The check runs after quotes are removed, so `"-insecure"` is caught too.
+- The check runs after quotes are removed, so `"-nomaster"` is caught too.
 - In `l4d2d` logs, the value after `+rcon_password`, `+sv_password` or `+password` is shown as `***`.
 
 ## Config file precedence
