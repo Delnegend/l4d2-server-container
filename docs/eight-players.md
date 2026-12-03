@@ -1,6 +1,7 @@
 # More than four survivors
 
-The server always runs with 8 players. The image lifts L4D2's four-survivor
+The server starts with 4 players; `/mode` in Discord switches it to 8 (see
+[below](#switching-between-four-and-eight-players)). For 8, the image lifts L4D2's four-survivor
 co-op cap with l4dtoolz (a MetaMod extension) and a set of SourceMod plugins.
 Players still need a way past the four-slot game lobby: see
 [Getting players in](#getting-players-in-is-a-client-problem).
@@ -67,26 +68,23 @@ needs no rebuild:
 echo 'sv_maxplayers 12' >> data/left4dead2/cfg/server_custom.cfg
 ```
 
-### Go back to four survivors
+### Switching between four and eight players
 
-Add these two lines to `data/left4dead2/cfg/server_custom.cfg`:
-
-```text
-sv_maxplayers 4
-sv_force_unreserved 0
-```
-
-This is untested here. The l4dtoolz and plugin files stay loaded, and
-`l4d_unreservelobby` still runs. Deleting `l4dtoolz.so` and `l4dtoolz.vdf` from
-`data/left4dead2/addons/` does **not** work: the links are put back on every
-start.
+A new server starts with 4 players. Run `/mode` in Discord and pick **8 players**
+to turn all of this on, or **4 players** to turn it off again. The server
+restarts each time. With 4 players it runs without `l4dtoolz` and the survivor
+plugins, with `+maxplayers 4` and the Steam lobby kept, so the in-game Invite
+Friends button works for players who join through a lobby. The choice is saved
+in `.mode` on the data volume, so it survives container restarts.
 
 ## Why Invite Friends is greyed out
 
-The pause menu's **Invite Friends** button is greyed out on purpose.
+In the 8-player mode the pause menu's **Invite Friends** button is greyed out on
+purpose. With 4 players (the default) it works for players who joined through a
+lobby.
 
 - The button only works for players who joined through a Steam *lobby*.
-- The image removes the lobby, because a lobby would bring the four-human co-op cap back.
+- In the 8-player mode the image removes the lobby, because a lobby would bring the four-human co-op cap back. In the 4-player mode the lobby is kept.
 - Players who join by IP, the server browser or the Steam group list never use a lobby, so for them the button is off whatever the server does.
 
 To bring a friend in, send them the server address or have them use the Steam

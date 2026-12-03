@@ -88,8 +88,9 @@ Public Bot back on: the allowed-users list still protects the commands.
 
 | Command | Does |
 |---|---|
-| `/status` | Shows state, uptime, map, player count, how much of the maps storage limit (`MAPS_MAX_TOTAL_MB`) is used, and the connected players (name, score, time on server). Lists at most 20 players, then "and N more". |
+| `/status` | Shows state, uptime, mode, map, player count, how much of the maps storage limit (`MAPS_MAX_TOTAL_MB`) is used, and the connected players (name, score, time on server). Lists at most 20 players, then "and N more". |
 | `/restart` | Stops the server cleanly and starts it again, then reports the map once it answers (waits up to 60 s for the stop and 3 minutes for the restart). It is also how you wake a server that went to sleep. See the rules below. |
+| `/mode` | Switches the server between 4 players (the default) and 8 players, and restarts it. 4 players keeps the Steam lobby, so the in-game Invite Friends button works. The choice is remembered. See [`/mode`](#mode). |
 | `/download-map` | Opens a form: paste Steam Workshop links or direct links. Installs them, then restarts the server if nobody is playing. See [`/download-map`](#download-map). |
 | `/change-map` | Switches the running server to another campaign or chapter. See [`/change-map`](#change-map). |
 | `/delete-map` | Deletes an installed custom campaign after you confirm. See [`/delete-map`](#delete-map). |
@@ -256,6 +257,25 @@ block Steam by inspecting traffic. Nothing to configure.
   remembered while the bot runs. If Steam does not answer within 10 seconds, the
   lists show without them and ask again next time. A numbered file whose title is
   still unknown is listed as "Workshop map" (each one on its own).
+
+### `/mode`
+
+Pick **4 players (Invite Friends works)** or **8 players**. A new server starts at 4 players. The choice is saved
+in `.mode` on the data volume, then the server restarts so the mods and
+`server.cfg` match it.
+
+| Mode | What changes |
+|---|---|
+| 4 players (default) | `l4dtoolz` and the survivor plugins are left out, `+maxplayers 4`, and the Steam lobby is kept: players who join through a lobby can use Invite Friends. |
+| 8 players | `l4dtoolz` and the survivor plugins load, `sv_maxplayers 8`, and the Steam lobby is dropped, so a co-op campaign is not capped at four. Invite Friends is greyed out. |
+
+- It refuses while players are connected, or when the count is unknown. Pass
+  `force:True` to switch anyway.
+- It refuses while the server is installing, restarting or shutting down. On a
+  sleeping server it wakes it in the new mode.
+- Choosing the mode the server is already in changes nothing.
+- A second restart or mode change while one is under way is refused.
+- `/status` shows the current mode.
 
 ### `/change-map`
 

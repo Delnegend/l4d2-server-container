@@ -152,7 +152,7 @@ podman compose restart l4d2
 Two cvars matter for custom content:
 
 - **`sv_consistency 0`** is always written (not a setting). The check rejects custom model and VPK files, and the symptom is content silently not loading.
-- **`precache_all_survivors 1`** is always written. It preloads every survivor model, which stops crashes when more than four different characters are in play.
+- **`precache_all_survivors 1`** is written in the 8-player mode. It preloads every survivor model, which stops crashes when more than four different characters are in play.
 
 Most Workshop items are client-side and do nothing for the server. Only maps
 and campaigns need files on the server.

@@ -34,11 +34,11 @@ Run `just check` while you work and `just verify` before you commit. The contain
 
 ### What `just smoke` checks
 
-It uses port 27099 and a throw-away volume under `.smoke/`, and fails at the first problem:
+It uses port 27099 and a throw-away volume under `.smoke/`, boots the image twice on the same volume (the 8-player mode, then the 4-player one, as `/mode` would switch it), and fails at the first problem:
 
-1. The container starts, and `srcds_run` appears on the volume within 300 s (this includes the game download from the `vanilla-*` release; set `GITHUB_TOKEN` to avoid GitHub rate limits).
+1. The container starts, and `srcds_run` appears on the volume within 300 s (the first boot includes the game download from the `vanilla-*` release; set `GITHUB_TOKEN` to avoid GitHub rate limits).
 2. After 35 s, no `[SM]` line in the log says `Unable`, `Error` or `Exception`.
-3. All five plugin files exist: `left4dhooks`, `l4dmultislots`, `l4d_unreservelobby`, `l4d_CreateSurvivorBot` and `l4d2_block_no_steam_logon`.
+3. The right plugin files exist. 8 players: `left4dhooks`, `l4dmultislots`, `l4d_unreservelobby`, `l4d_CreateSurvivorBot` and `l4d2_block_no_steam_logon`. 4 players: only `left4dhooks` and `l4d2_block_no_steam_logon`, and the other three are gone, which proves the switch relinks the mods.
 4. A `Self-check OK` line (the A2S visibility check) appears within 120 s.
 5. The boot log has no `Unknown command` except the known `mat_bloom_scalefactor_scalar`.
 
@@ -67,7 +67,7 @@ It uses port 27099 and a throw-away volume under `.smoke/`, and fails at the fir
 | `src/maps/workshop.rs` | Steam Workshop lookups: IDs, collections, required items, multi-part uploads. |
 | `src/discord/mod.rs` | The connection, who may use the bot, error reporting, the bot's presence and command registration. |
 | `src/discord/commands/mod.rs` | The list of every slash command. |
-| `src/discord/commands/status.rs`, `restart.rs`, `change_map.rs`, `delete_map.rs` | One file per slash command. |
+| `src/discord/commands/status.rs`, `restart.rs`, `mode.rs`, `change_map.rs`, `delete_map.rs` | One file per slash command. |
 | `src/discord/commands/download_map/` | `/download-map`: `mod.rs` the form and restart, `parse.rs` the pasted lines, `run.rs` the batch with progress, `report.rs` the result text. |
 | `src/discord/commands/session.rs` | The click handling behind `/change-map` and `/delete-map`. |
 | `src/discord/commands/loaded.rs` | Installed maps plus readable names and the server's state. |

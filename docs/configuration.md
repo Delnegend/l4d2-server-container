@@ -56,9 +56,13 @@ Compose passes the variables listed in `compose.yml`, plus everything else in
 
 ### Mods
 
-MetaMod, SourceMod, l4dtoolz, Left 4 DHooks, the 5+ survivor plugins and the
-No-Steam-logon plugin (it bypasses "No Steam logon" drops) always load. There
-is no switch for any of them.
+MetaMod, SourceMod, Left 4 DHooks and the No-Steam-logon plugin (it bypasses "No
+Steam logon" drops) always load. `l4dtoolz` and the 5+ survivor plugins load only
+in the 8-player mode.
+
+The **player mode** (4 players, the default, or 8 players) is not a variable.
+It is chosen in Discord with `/mode`, saved in `.mode` on the data volume, and
+applied by restarting the server. See [discord.md](discord.md#mode).
 
 ## Fixed settings (not variables)
 

@@ -62,7 +62,7 @@ If any pin is stale:
    so it reads as a status board.
 
 What `Check (just verify)` proves: it boots the built image, waits for the A2S
-self-check, requires all five plugin files, and fails on any `Unknown command`
+self-check, requires the right plugin files for each player mode (it boots the 8-player and then the 4-player mode), and fails on any `Unknown command`
 the new build introduced. The three survivor-stack plugins are compiled from the
 pinned sources during the image build; a missing source or a compiler failure
 stops the build.
@@ -246,7 +246,7 @@ After a new game build, before pointing players at it:
 
 | Step | Who | What it proves |
 |---|---|---|
-| 1. `just smoke` | CI, before it merges a bump | Boots the image on a scratch volume, waits for `Self-check OK: server answers A2S queries`, checks the plugin stack loaded, and fails on any `Unknown command` beyond the known engine-internal `mat_bloom_scalefactor_scalar`. |
+| 1. `just smoke` | CI, before it merges a bump | Boots the image on a scratch volume in the 8-player and then the 4-player mode, waits for `Self-check OK: server answers A2S queries` each time, checks the plugin stack loaded, and fails on any `Unknown command` beyond the known engine-internal `mat_bloom_scalefactor_scalar`. |
 | 2. Join with one client | You | The map loads and the server answers. The self-check only proves the query layer, not that campaign scripts still run. |
 | 3. Check the l4dtoolz cvars | You | `sv_maxplayers` and `precache_all_survivors` must not appear as `Unknown command`. The engine is silent about unknown cvars in config files, so pass them as launch arguments once for a real check. |
 

@@ -42,7 +42,7 @@ Cache behaviour:
 
 ## The mod overlay
 
-The overlay mirrors the `left4dead2/` layout under `/opt/l4d2-overlay`. At every start, `l4d2d` links the whole overlay into the volume's `addons/` folder: MetaMod, SourceMod, l4dtoolz, Left 4 DHooks and the plugins always load.
+The overlay mirrors the `left4dead2/` layout under `/opt/l4d2-overlay`. At every start, `l4d2d` links the overlay into the volume's `addons/` folder: MetaMod, SourceMod, Left 4 DHooks and the No-Steam-logon plugin always, plus `l4dtoolz` and the survivor plugins in the 8-player mode only. `/mode` changes the mode and the supervisor relinks before the next start.
 
 The linking works file by file (real folders, symlinked files), so your own files can sit beside the mod files. Files in `cfg/` are handled differently:
 
@@ -68,6 +68,7 @@ Two marker files protect the volume:
 |---|---|
 | `.installing` | Exists only while unpacking. If it is still there at the next start, the install is treated as broken and redone. |
 | `.vanilla_version` | The installed release tag, such as `vanilla-2.2.4.3`. |
+| `.mode` | The player mode chosen with `/mode` (`8players` or `4players`). Missing means 4 players. |
 
 The packaging script downloads two Steam depots, launcher first because it is small, so a stale pin fails in seconds:
 
@@ -122,6 +123,7 @@ The published image is pushed with **zstd level 4**, because registry blobs are 
 │   └── scripts/               custom campaign definitions
 ├── console.log                the server log
 ├── .vanilla_version           installed release tag
+├── .mode                      player mode from /mode (8players or 4players)
 └── .installing, .download/    only during an install or update
 ```
 
