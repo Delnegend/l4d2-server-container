@@ -8,6 +8,8 @@ description = "Container init for the L4D2 dedicated server: installs, supervise
 
 [dependencies]
 anyhow = "1.0.105"
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+cron = "0.17.0"
 # Embedded fallback for Steam downloads that the ISP blocks; library only (no CLI).
 dpi-proxy = { git = "https://github.com/Delnegend/dpi-proxy", rev = "58042a253431276c1d47faf39cf91bd8a5674814", default-features = false }
 futures-util = "0.3.34"

@@ -5,3 +5,4 @@ pub mod a2s;
 mod rcon;
 pub mod supervisor;
 pub mod switch;
+pub mod updater;

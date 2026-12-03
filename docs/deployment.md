@@ -8,7 +8,8 @@ unpacked) into `data/`.
 |---|---|
 | 1. First start | The container finds the newest packaged game release on GitHub, downloads it in parts, checks the checksums, and unpacks it into `data/`. The log shows a progress bar per part. |
 | 2. Every later start | It checks GitHub again. If the game files are current, it moves on. If a newer release exists, it updates them first. |
-| 3. Ready | The game server starts and logs `Self-check OK: server answers A2S queries`. |
+| 3. While it runs | Every six hours it checks again and installs a newer release by itself when nobody is playing; see [maintenance.md](maintenance.md#updating-the-game). |
+| 4. Ready | The game server starts and logs `Self-check OK: server answers A2S queries`. |
 
 ## Run with Podman Compose or Docker Compose
 
@@ -85,7 +86,7 @@ There are two separate things to update, and they update differently.
 | What | How | Needs |
 |---|---|---|
 | The image (the program, the mods and the config it writes) | `podman compose pull`, then `podman compose up -d` | A new image release |
-| The game files | Restart the container. The next start installs any newer game release. | Nothing |
+| The game files | Nothing: the daemon installs a newer game release by itself when nobody is playing (or at the next container start). | Nothing |
 
 ```bash
 podman compose pull

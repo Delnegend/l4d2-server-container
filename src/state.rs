@@ -104,12 +104,14 @@ impl Drop for RestartGuard<'_> {
     }
 }
 
-/// Which game build is installed.
+/// Which game build is installed, and whether a newer one is waiting.
 #[derive(Clone, Debug, Default)]
 pub struct GameVersion {
     /// The installed release tag, such as `vanilla-2.2.4.3-26770943`; empty
     /// when it cannot be told.
     pub installed: String,
+    /// The newer release tag found by the scheduled check and not installed yet.
+    pub update: Option<String>,
 }
 
 /// Configuration and live state shared by daemon tasks.
@@ -138,8 +140,11 @@ pub struct AppState {
     pub steam_titles: Mutex<SteamTitles>,
     /// The player mode the next engine start uses. `/mode` changes it.
     mode: Mutex<Mode>,
-    /// The installed game build.
+    /// The installed game build, and a newer one if the scheduled check found it.
     game_version: Mutex<GameVersion>,
+    /// Held while the server files are being replaced by an update. The
+    /// supervisor will not start the engine until it is free.
+    pub install_lock: tokio::sync::Mutex<()>,
 }
 
 impl AppState {
@@ -160,6 +165,7 @@ impl AppState {
             steam_titles: Mutex::new(SteamTitles::default()),
             mode: Mutex::new(mode),
             game_version: Mutex::new(GameVersion::default()),
+            install_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -179,7 +185,7 @@ impl AppState {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = mode;
     }
 
-    /// The installed game build.
+    /// The installed game build and any newer one that was found.
     pub fn game_version(&self) -> GameVersion {
         self.game_version
             .lock()
@@ -187,12 +193,23 @@ impl AppState {
             .clone()
     }
 
-    /// Record the installed game build.
+    /// Record the installed game build (and that it is the newest known).
     pub fn set_installed_version(&self, tag: String) {
         *self
             .game_version
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = GameVersion { installed: tag };
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = GameVersion {
+            installed: tag,
+            update: None,
+        };
+    }
+
+    /// Record the newer game build the scheduled check found, or that there is none.
+    pub fn set_update_available(&self, tag: Option<String>) {
+        self.game_version
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .update = tag;
     }
 
     /// Publish a new lifecycle phase.
@@ -416,13 +433,21 @@ mod tests {
         ));
     }
 
-    /// The installed build starts unknown and is remembered once set.
+    /// The installed build is remembered, and a newer one is noted next to it
+    /// until the installed build is set again.
     #[test]
-    fn the_game_version_is_remembered() {
+    fn the_game_version_tracks_an_update() {
         let app = state();
         assert_eq!(app.game_version().installed, "");
         app.set_installed_version("vanilla-1".into());
-        assert_eq!(app.game_version().installed, "vanilla-1");
+        app.set_update_available(Some("vanilla-2".into()));
+        let v = app.game_version();
+        assert_eq!(
+            (v.installed.as_str(), v.update.as_deref()),
+            ("vanilla-1", Some("vanilla-2"))
+        );
+        app.set_installed_version("vanilla-2".into());
+        assert_eq!(app.game_version().update, None);
     }
 
     /// Only one restart at a time, and the claim comes back when it is dropped.

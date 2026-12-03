@@ -353,6 +353,15 @@ async fn wait_for_wake(
     }
 }
 
+/// Wait until no update is replacing the server files. False when the
+/// container was told to stop meanwhile.
+async fn wait_for_files(app_state: &AppState, shutdown: &mut watch::Receiver<bool>) -> bool {
+    tokio::select! {
+        _files = app_state.install_lock.lock() => true,
+        _ = shutdown.wait_for(|stop| *stop) => false,
+    }
+}
+
 /// Set the mods and `server.cfg` up again when `/mode` changed the player mode
 /// since the last start. False when that failed.
 fn apply_wanted_mode(app_state: &AppState, applied: &mut Mode) -> bool {
@@ -525,7 +534,7 @@ pub async fn run(
     let mut applied = app_state.mode(); // what the mods and `server.cfg` are set up for
     loop {
         // A stop during the last engine's shutdown must not start another one.
-        if *shutdown.borrow() {
+        if *shutdown.borrow() || !wait_for_files(&app_state, &mut shutdown).await {
             app_state.set_phase(Phase::Stopping);
             info!("Stop requested; not starting the server.");
             return 0;

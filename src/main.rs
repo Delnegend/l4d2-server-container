@@ -6,6 +6,8 @@
 //! 4. Runs the engine, restarts it when it crashes or when asked to, stops it
 //!    after a while with nobody on it (a `/restart` wakes it), and shuts it down
 //!    cleanly when the container stops.
+//! 5. Meanwhile checks for a game update every six hours and installs it when
+//!    nobody is playing.
 
 /// Parse and validate configuration.
 mod config;
@@ -110,6 +112,13 @@ async fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
     }
-    let code = server::supervisor::run(app_state, control_rx, shutdown_rx).await;
+    // The updater ends only when an update broke the server files.
+    let code = tokio::select! {
+        code = server::supervisor::run(app_state.clone(), control_rx, shutdown_rx) => code,
+        why = server::updater::run(app_state) => {
+            error!("{why}");
+            1
+        }
+    };
     ExitCode::from(u8::try_from(code).unwrap_or(1))
 }

@@ -5,7 +5,7 @@ hand, and how to check an update before players use it.
 
 | Thing | Updated by | You do |
 |---|---|---|
-| Game files | The **Upstream Vanilla Release** workflow publishes each new Valve build; the container installs it on start | Restart the container |
+| Game files | The **Upstream Vanilla Release** workflow publishes each new Valve build; the daemon installs it by itself when nobody is playing | Nothing |
 | Pins in the `Dockerfile` (l4dtoolz, 5+ plugins, No-Steam-logon bypass) | The **Upstream updates** workflow opens a pull request daily and merges it after CI | Nothing |
 | MetaMod and SourceMod | Resolved to the newest build at each image build | Nothing |
 | `left4dhooks` | Nobody (no upstream feed) | Replace the file by hand |
@@ -14,14 +14,17 @@ hand, and how to check an update before players use it.
 ## Updating the game
 
 The game is not in the image, and you cannot hold it back to an old build.
-Restarting the container is the whole update.
+The daemon updates the game by itself; restarting the container works too.
 
-1. On every start, `l4d2d` (the container's own program) asks GitHub for the
-   newest `vanilla-*` release of `Delnegend/l4d2-server-container`.
+1. On every start, and then every six hours (00:00, 06:00, 12:00 and 18:00
+   UTC), `l4d2d` (the container's own program) asks GitHub for the newest
+   `vanilla-*` release of `Delnegend/l4d2-server-container`.
 2. It compares that tag with the one recorded in `data/.vanilla_version`. If
    they match, it does nothing.
 3. If they differ, it downloads the parts, checks them against
    `sha256sums.txt`, and unpacks them into `data/`.
+
+To update right now, restart the container:
 
 ```bash
 podman compose restart
@@ -29,8 +32,18 @@ podman compose restart
 
 Limits to know:
 
+- A scheduled check downloads a newer build while the game keeps running, but
+  unpacks it only when the server is asleep or running with nobody on. With
+  players on (or an unknown count), the files wait and the next check tries
+  again. The game is stopped for the unpacking and starts again by itself.
+- A download that fails its checksum is thrown away and fetched again at the
+  next check. If unpacking itself fails, the files are half replaced: the
+  daemon exits, and the container's restart policy starts it again, which
+  detects that and installs the game again.
+- `/status` shows the installed build and, while one is waiting, the newer one.
+  The bot says nothing else about updates.
 - Discord `/restart` restarts only the game server. It does not look for an
-  update; restart the container instead.
+  update.
 - There is no way to pin the game version: the newest `vanilla-*` release is
   always installed.
 - With GitHub unreachable and game files already in `data/`, the server starts

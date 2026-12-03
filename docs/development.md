@@ -56,6 +56,7 @@ It uses port 27099 and a throw-away volume under `.smoke/`, boots the image twic
 | `src/setup/server_cfg.rs` | The text of `server.cfg` (built from the settings) and the first-run `l4dmultislots.cfg`. |
 | `src/server/` | The game process and talking to it (files below). |
 | `src/server/supervisor.rs` | Runs the engine, restarts it on crash or request, stops it cleanly, reaps orphans. |
+| `src/server/updater.rs` | The six-hourly check for a game update, and installing it when nobody is playing. |
 | `src/server/a2s.rs` | Server-browser queries (map, players) and the visibility self-check. |
 | `src/server/rcon.rs` | A small Source RCON client. The address comes from the kernel's TCP table, because the engine listens on only one address. |
 | `src/server/switch.rs` | The `changelevel` plus wait-for-arrival logic. |

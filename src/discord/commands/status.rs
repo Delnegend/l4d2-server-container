@@ -175,6 +175,16 @@ pub(super) async fn status(ctx: Context<'_>) -> Result<()> {
             game_version_label(&version.installed),
             true,
         );
+    if let Some(tag) = &version.update {
+        embed = embed.field(
+            "Update",
+            format!(
+                "{} is available. It installs at a scheduled check (every six hours) when nobody is on.",
+                game_version_label(tag)
+            ),
+            false,
+        );
+    }
     if let Some(list) = players.as_deref().and_then(players_field) {
         embed = embed.field("Connected", list, false);
     }
