@@ -107,7 +107,10 @@ smoke: build
     boot() {
         local mode="$1" present="$2" absent="$3"
         echo "=== booting in the ${mode} mode ==="
-        printf '%s\n' "$mode" > "$scratch/.mode"
+        # Written from inside a container: on docker the volume belongs to uid 1000
+        # and the host user cannot touch it.
+        {{engine}} run --rm {{userns}} --user 1000:1000 --entrypoint sh \
+            -v "$scratch:/data:Z" {{local_tag}} -c "printf '%s\n' '$mode' > /data/.mode"
         {{engine}} rm -f "$name" >/dev/null 2>&1 || true
         {{engine}} run -d --name "$name" \
             {{userns}} --user 1000:1000 \
