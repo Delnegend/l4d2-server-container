@@ -1,4 +1,0 @@
-# Accepted until 2027-03-02. See osv-scanner.toml for the full reasoning: the
-# Discord gateway client (serenity 0.12.5) is the only user of this old rustls,
-# and it never loads certificate revocation lists.
-GHSA-82j2-j2ch-gfr8 exp:2027-03-02
