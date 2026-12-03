@@ -106,10 +106,10 @@ mod tests {
             .collect()
     }
 
-    /// The cvars are the same, in the same order, as the old template and
-    /// image-level `server_custom.cfg` produced.
+    /// The cvars that matter, in order: the base settings, then the eight-player
+    /// block. A change here changes how every server behaves, so it is pinned.
     #[test]
-    fn the_cvars_match_the_old_files() {
+    fn the_cvars_are_the_expected_ones() {
         let s = settings(&[]);
         let rcon = format!("rcon_password \"{}\"", s.rcon_password);
         let name = format!("hostname \"{}\"", s.server_name);

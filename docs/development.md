@@ -87,7 +87,7 @@ It uses port 27099 and a throw-away volume under `.smoke/`, and fails at the fir
 | `live_workshop_lookup` | `WORKSHOP=<id> cargo test live_workshop_lookup` | Network access to Steam. |
 | `live_install` | `WORKSHOP=<id> cargo test live_install` | Steam; downloads into a temporary folder (`KEEP_DIR=<dir>` keeps it). |
 | `live_request_through_dpi_proxy` | `cargo test live_request_through_dpi_proxy` | Steam, through the embedded dpi-proxy. |
-| `live_plan` | `cargo test live_plan` | Steam; downloads a 63 MB Workshop item. |
+| `live_plan` | `cargo test live_plan` | Steam; downloads a Workshop item. |
 
 `<pw>` is the `rcon_password` line in `data/left4dead2/cfg/server.cfg`. It changes at every start, because the daemon makes up a new password each run.
 

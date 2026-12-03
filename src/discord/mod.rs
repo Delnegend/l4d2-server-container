@@ -116,7 +116,8 @@ pub async fn run(discord: Discord, app_state: Arc<AppState>) {
 /// server, or added to an admin's own account ("user install"), which needs
 /// no shared server. It is usable in the bot's DMs, and in servers too unless
 /// a guild-scoped copy already covers that (which would show twice).
-/// Other people's DMs and group DMs are left out so replies stay private.
+/// Other people's DMs and group DMs are left out, so the commands only show up
+/// where the admin meant to use them.
 fn global_commands(guild_copy_exists: bool) -> Vec<serenity::CreateCommand> {
     use serenity::{InstallationContext as Install, InteractionContext as Where};
     let mut contexts = vec![Where::BotDm];

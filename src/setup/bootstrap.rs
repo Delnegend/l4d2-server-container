@@ -702,7 +702,7 @@ fn setup_config(s: &Settings, game_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Template rendering, install state, download checks and private files.
+/// Install state, download checks and private files.
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -3,8 +3,9 @@
 //! 1. Reads and validates settings from the environment.
 //! 2. Starts the Discord bot, if `DISCORD_TOKEN` is set.
 //! 3. Installs or updates the server files and writes the configs.
-//! 4. Runs the engine, restarts it when it crashes or when asked to, and
-//!    shuts it down cleanly when the container stops.
+//! 4. Runs the engine, restarts it when it crashes or when asked to, stops it
+//!    after a while with nobody on it (a `/restart` wakes it), and shuts it down
+//!    cleanly when the container stops.
 
 /// Parse and validate configuration.
 mod config;

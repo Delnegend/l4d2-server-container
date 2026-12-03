@@ -199,7 +199,7 @@ mod tests {
     /// Several sources in one batch, against the real Steam and a local server:
     /// `cargo test live_plan -- --ignored --nocapture`.
     #[tokio::test]
-    #[ignore = "downloads a 63 MB Workshop item from the real Steam"]
+    #[ignore = "downloads a Workshop item from the real Steam"]
     async fn live_plan() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
