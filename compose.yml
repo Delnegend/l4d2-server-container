@@ -36,4 +36,4 @@ services:
       - RUST_LOG=${RUST_LOG:-}
     volumes:
       # Server files, persistent configuration, custom maps, and logs.
-      - ./data:/data
+      - ./data:/data:Z
