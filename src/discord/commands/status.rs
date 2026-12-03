@@ -7,6 +7,8 @@ use poise::CreateReply;
 use poise::serenity_prelude as serenity;
 
 use crate::discord::{Context, GREEN, RED, YELLOW, clip};
+use crate::maps::installed::installed_bytes;
+use crate::net::download::human_size;
 use crate::server::a2s;
 use crate::state::Phase;
 
@@ -18,6 +20,15 @@ fn fmt_duration(secs: u64) -> String {
         (0, _) => format!("{m}m {s:02}s"),
         _ => format!("{h}h {m:02}m"),
     }
+}
+
+/// What the custom maps take of their total limit, such as "1.2 GB of 10 GB (12%)".
+fn storage_line(used: u64, limit: u64) -> String {
+    let percent = u128::from(used)
+        .saturating_mul(100)
+        .checked_div(u128::from(limit))
+        .unwrap_or_default();
+    format!("{} of {} ({percent}%)", human_size(used), human_size(limit))
 }
 
 /// Most characters Discord allows in one embed field.
@@ -85,7 +96,6 @@ fn players_field(players: &[a2s::Player]) -> Option<String> {
 /// Show the server's state, current map and who is playing
 #[poise::command(slash_command)]
 pub(super) async fn status(ctx: Context<'_>) -> Result<()> {
-    // Private to the admin: the server and player names are not for the channel.
     ctx.defer().await?;
     let shared = &ctx.data().app_state;
     let s = &shared.settings;
@@ -134,6 +144,11 @@ pub(super) async fn status(ctx: Context<'_>) -> Result<()> {
         }
         None => {}
     }
+    embed = embed.field(
+        "Maps storage",
+        storage_line(installed_bytes(&s.addons_dir()), s.maps_limit_bytes),
+        true,
+    );
     if let Some(list) = players.as_deref().and_then(players_field) {
         embed = embed.field("Connected", list, false);
     }
@@ -145,6 +160,18 @@ pub(super) async fn status(ctx: Context<'_>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The storage line shows the used size, the limit and a percentage, and
+    /// survives a zero limit.
+    #[test]
+    fn the_storage_line_shows_the_share_used() {
+        let gb = 1024 * 1024 * 1024;
+        let line = storage_line(gb, 10 * gb);
+        assert!(line.contains("of") && line.ends_with("(10%)"), "{line}");
+        assert!(storage_line(0, 10 * gb).ends_with("(0%)"));
+        assert!(storage_line(5, 0).ends_with("(0%)"));
+        assert!(storage_line(11 * gb, 10 * gb).ends_with("(110%)"));
+    }
 
     /// A player with the given name and a long-ish session.
     fn player(name: &str) -> a2s::Player {
