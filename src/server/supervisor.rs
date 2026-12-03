@@ -19,7 +19,9 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{sleep, timeout};
 use tracing::{error, info};
 
+use crate::config::Mode;
 use crate::server::a2s;
+use crate::setup::bootstrap::apply_mode;
 use crate::state::{AppState, Control, Phase};
 
 /// Give up (and let the container restart policy take over) after this many
@@ -72,9 +74,9 @@ struct Engine {
 
 impl Engine {
     /// Start an engine in its own process group.
-    fn spawn(app_state: &AppState) -> std::io::Result<Self> {
+    fn spawn(app_state: &AppState, mode: Mode) -> std::io::Result<Self> {
         let s = &app_state.settings;
-        let cmd = s.srcds_command();
+        let cmd = s.srcds_command(mode);
         let (program, args) = cmd.split_first().ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::InvalidInput, "empty engine command")
         })?;
@@ -351,6 +353,30 @@ async fn wait_for_wake(
     }
 }
 
+/// Set the mods and `server.cfg` up again when `/mode` changed the player mode
+/// since the last start. False when that failed.
+fn apply_wanted_mode(app_state: &AppState, applied: &mut Mode) -> bool {
+    let wanted = app_state.mode();
+    if wanted == *applied {
+        return true;
+    }
+    if let Err(why) = apply_mode(&app_state.settings, wanted) {
+        error!("{why}");
+        return false;
+    }
+    *applied = wanted;
+    true
+}
+
+/// Answer the restart requests that were already waiting, and say so: the
+/// restart that just happened covers them.
+fn note_covered_restarts(control: &mut mpsc::Receiver<Control>) {
+    let extra = drain_restarts(control);
+    if extra > 0 {
+        info!("{extra} more restart request(s) were already waiting; that restart covers them.");
+    }
+}
+
 /// Record that an engine process started now.
 fn mark_started(app_state: &AppState) {
     *app_state
@@ -442,7 +468,11 @@ fn print_startup(app_state: &AppState) {
         s.port,
         crate::config::START_MAP
     );
-    info!("Players: {}", crate::config::MAX_PLAYERS);
+    info!(
+        "Players: {} ({} mode)",
+        app_state.mode().max_players(),
+        app_state.mode().label()
+    );
     if let Some(limit) = s.idle_stop {
         info!(
             "Idle stop: the server stops after {} minutes without players; /restart wakes it.",
@@ -492,18 +522,20 @@ pub async fn run(
     };
     let mut crashes: VecDeque<Instant> = VecDeque::new();
     let mut first_boot = true;
-
+    let mut applied = app_state.mode(); // what the mods and `server.cfg` are set up for
     loop {
-        // A stop that arrived while the last engine was going down (or before
-        // the first one started) must not start another one.
+        // A stop during the last engine's shutdown must not start another one.
         if *shutdown.borrow() {
             app_state.set_phase(Phase::Stopping);
             info!("Stop requested; not starting the server.");
             return 0;
         }
+        if !apply_wanted_mode(&app_state, &mut applied) {
+            return 1;
+        }
         app_state.set_phase(Phase::Starting);
         app_state.info.send_replace(None);
-        let mut engine = match Engine::spawn(&app_state) {
+        let mut engine = match Engine::spawn(&app_state, applied) {
             Ok(e) => e,
             Err(e) => {
                 error!("Could not start srcds_run: {e}");
@@ -555,12 +587,7 @@ pub async fn run(
                 info!("Restart requested.");
                 stop(&mut engine, &mut exits, &mut shutdown, true).await;
                 let _ = done.send(());
-                let extra = drain_restarts(&mut control);
-                if extra > 0 {
-                    info!(
-                        "{extra} more restart request(s) were already waiting; that restart covers them."
-                    );
-                }
+                note_covered_restarts(&mut control);
             }
             Outcome::Exited(how) => {
                 info!("Server exited unexpectedly ({how}).");

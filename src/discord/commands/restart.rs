@@ -13,17 +13,31 @@ use crate::discord::Context;
 use crate::server::a2s;
 use crate::state::{AppState, Control, Phase};
 
-/// Title of every `/restart` message.
-const TITLE: &str = "Restart server";
-
-/// A refusal or failure, as an embed like the other commands'.
-fn refused(text: impl AsRef<str>) -> CreateReply {
-    done_screen(TITLE, text.as_ref(), false).reply()
+/// A refusal or failure under `title`, as an embed like the other commands'.
+pub(super) fn refused(title: &str, text: impl AsRef<str>) -> CreateReply {
+    done_screen(title, text.as_ref(), false).reply()
 }
 
-/// A progress message.
-fn progress(text: &str) -> CreateReply {
-    busy(TITLE, text).reply()
+/// A progress message under `title`.
+pub(super) fn progress(title: &str, text: &str) -> CreateReply {
+    busy(title, text).reply()
+}
+
+/// Why a restart should not go ahead right now, if it should not: someone is
+/// on (or may be), unless `force`. `command` is how to repeat it with `force`.
+pub(super) fn crowd_objection(app_state: &AppState, force: bool, command: &str) -> Option<String> {
+    if force {
+        return None;
+    }
+    match app_state.players_online() {
+        Some(0) => None,
+        Some(humans) => Some(format!(
+            "{humans} player(s) are connected. Run `{command} force:True` to do it anyway."
+        )),
+        None => Some(format!(
+            "The number of players is unknown right now (the server is not answering queries), so someone may be connected. Run `{command} force:True` to do it anyway."
+        )),
+    }
 }
 
 /// Restart the game server (asks for force if players are connected)
@@ -35,64 +49,70 @@ pub(super) async fn restart(
     let shared = ctx.data().app_state.clone();
     // Taken before anything is awaited, so two requests cannot both pass.
     let Some(_restart) = shared.try_begin_restart() else {
-        ctx.send(refused(ALREADY_RESTARTING)).await?;
+        ctx.send(refused(TITLE, ALREADY_RESTARTING)).await?;
         return Ok(());
     };
     let phase = shared.phase.borrow().clone();
     if !phase.accepts_restart() {
-        ctx.send(refused(format!(
-            "Can't restart right now: the server is {}.",
-            phase.label().to_lowercase()
-        )))
+        ctx.send(refused(
+            TITLE,
+            format!(
+                "Can't restart right now: the server is {}.",
+                phase.label().to_lowercase()
+            ),
+        ))
         .await?;
         return Ok(());
     }
-    if !force.unwrap_or(false) {
-        match shared.players_online() {
-            Some(0) => {}
-            Some(humans) => {
-                ctx.send(refused(format!(
-                    "{humans} player(s) are connected. Run `/restart force:True` to restart anyway."
-                )))
-                .await?;
-                return Ok(());
-            }
-            None => {
-                ctx.send(refused(
-                    "The number of players is unknown right now (the server is not answering queries), so someone may be connected. Run `/restart force:True` to restart anyway.",
-                ))
-                .await?;
-                return Ok(());
-            }
-        }
+    if let Some(why) = crowd_objection(&shared, force.unwrap_or(false), "/restart") {
+        ctx.send(refused(TITLE, why)).await?;
+        return Ok(());
     }
+    restart_and_report(ctx, &shared, TITLE, phase == Phase::Sleeping).await
+}
 
-    // An asleep server has nothing to stop: this request just starts it.
-    let waking = phase == Phase::Sleeping;
+/// Title of every `/restart` message.
+const TITLE: &str = "Restart server";
+
+/// Stop the server (or just start it, when it `waking` from sleep), wait until
+/// it answers, and tell the admin how it went, in embeds titled `title`. The
+/// caller holds the restart claim and has checked it may go ahead.
+pub(super) async fn restart_and_report(
+    ctx: Context<'_>,
+    shared: &AppState,
+    title: &str,
+    waking: bool,
+) -> Result<()> {
     let reply = ctx
-        .send(progress(if waking {
-            "Waking the server..."
-        } else {
-            "Stopping the server..."
-        }))
+        .send(progress(
+            title,
+            if waking {
+                "Waking the server..."
+            } else {
+                "Stopping the server..."
+            },
+        ))
         .await?;
-    if !stop_for_restart(&shared).await? {
+    if !stop_for_restart(shared).await? {
         reply
             .edit(
                 ctx,
-                refused("The server did not stop within 60s. Check the container log."),
+                refused(
+                    title,
+                    "The server did not stop within 60s. Check the container log.",
+                ),
             )
             .await?;
         return Ok(());
     }
     if !waking {
         reply
-            .edit(ctx, progress("Server stopped; starting it again..."))
+            .edit(ctx, progress(title, "Server stopped; starting it again..."))
             .await?;
     }
-    let (text, ok) = wait_until_back_result(&shared).await;
+    let (text, ok) = wait_until_back_result(shared).await;
     reply
-        .edit(ctx, done_screen(TITLE, &text, ok).reply())
+        .edit(ctx, done_screen(title, &text, ok).reply())
         .await?;
     Ok(())
 }
@@ -241,5 +261,29 @@ mod tests {
         let (app, _requests) = app_state();
         let _first = app.try_begin_restart().unwrap();
         assert_eq!(wake(&app).await, Err(ALREADY_RESTARTING.to_string()));
+    }
+
+    /// Nobody on, someone on, and an unknown count, with and without force.
+    #[tokio::test]
+    async fn a_crowd_stops_a_restart_unless_forced() {
+        let (app, _requests) = app_state();
+        // Not running: nobody to ask, so nobody is on.
+        assert_eq!(crowd_objection(&app, false, "/mode"), None);
+        // Running but not answering: unknown, which is not empty.
+        app.set_phase(Phase::Running);
+        let unknown = crowd_objection(&app, false, "/mode").unwrap();
+        assert!(unknown.contains("unknown") && unknown.contains("/mode force:True"));
+        assert_eq!(crowd_objection(&app, true, "/mode"), None);
+        // Answering with players on.
+        app.info.send_replace(Some(a2s::Info {
+            name: "x".into(),
+            map: "c1m1_hotel".into(),
+            players: 3,
+            max_players: 8,
+            bots: 0,
+        }));
+        let busy = crowd_objection(&app, false, "/restart").unwrap();
+        assert!(busy.contains("3 player(s)") && busy.contains("/restart force:True"));
+        assert_eq!(crowd_objection(&app, true, "/restart"), None);
     }
 }

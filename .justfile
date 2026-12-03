@@ -83,7 +83,7 @@ shell:
 run-in command:
     {{engine}} compose exec l4d2 /bin/bash -c "{{command}}"
 
-# Boot the freshly built image on a scratch volume: linking, A2S, plugin stack.
+# Boot the freshly built image on a scratch volume, once per player mode: linking, A2S, plugin stack.
 smoke: build
     #!/usr/bin/env bash
     set -euo pipefail
@@ -98,83 +98,104 @@ smoke: build
     trap '{{engine}} rm -f "$name" >/dev/null 2>&1 || true; {{drop_volume}}' EXIT
 
     {{own_volume}}
-    {{engine}} run -d --name "$name" \
-        {{userns}} --user 1000:1000 \
-        -e PORT=27099 -e STEAM_GROUP_ID=46303910 \
-        -e GITHUB_TOKEN \
-        -p 27099:27099/udp -p 27099:27099/tcp \
-        -v "$scratch:/data:Z" \
-        {{local_tag}} >/dev/null
 
-    echo "waiting for the server to initialize (up to 300s)..."
-    deadline=$((SECONDS + 300))
-    ready=0
-    while [ "${SECONDS}" -lt "${deadline}" ]; do
-        if {{engine}} exec "$name" test -x /data/srcds_run; then
-            ready=1
-            break
-        fi
-        if [ "$({{engine}} inspect -f '{{"{{.State.Running}}"}}' "$name" 2>/dev/null)" != "true" ]; then
-            {{engine}} logs --tail 40 "$name" 2>&1 || true
-            echo "smoke test FAILED: the container exited before initializing" >&2
-            exit 1
-        fi
-        sleep 2
-    done
-    if [ "${ready}" -ne 1 ]; then
-        {{engine}} logs --tail 40 "$name" 2>&1 || true
-        echo "smoke test FAILED: server did not initialize within 300s" >&2
-        exit 1
-    fi
+    # boot MODE PRESENT ABSENT: start a container on the scratch volume with the
+    # player mode written to .mode (what /mode does), and check it. PRESENT and
+    # ABSENT list the plugins that must and must not be installed. The first boot
+    # also downloads the game; the second reuses it, so it also proves that a
+    # mode change relinks the mods.
+    boot() {
+        local mode="$1" present="$2" absent="$3"
+        echo "=== booting in the ${mode} mode ==="
+        printf '%s\n' "$mode" > "$scratch/.mode"
+        {{engine}} rm -f "$name" >/dev/null 2>&1 || true
+        {{engine}} run -d --name "$name" \
+            {{userns}} --user 1000:1000 \
+            -e PORT=27099 -e STEAM_GROUP_ID=46303910 \
+            -e GITHUB_TOKEN \
+            -p 27099:27099/udp -p 27099:27099/tcp \
+            -v "$scratch:/data:Z" \
+            {{local_tag}} >/dev/null
 
-    # Give the server time to load the plugin stack before judging it.
-    sleep 35
-
-    if [ "$({{engine}} logs "$name" 2>&1 | grep -cE '\[SM\].*(Unable|Error|Exception)' || true)" -gt 0 ]; then
-        {{engine}} logs "$name" 2>&1 | grep -E '\[SM\]' | sed -n '1,10p' || true
-        echo "smoke test FAILED: the plugin stack did not load" >&2
-        exit 1
-    fi
-    for plugin in left4dhooks l4dmultislots l4d_unreservelobby l4d_CreateSurvivorBot l4d2_block_no_steam_logon; do
-        if ! {{engine}} exec "$name" test -f "/data/left4dead2/addons/sourcemod/plugins/${plugin}.smx"; then
-            echo "smoke test FAILED: missing plugin ${plugin}.smx" >&2
-            exit 1
-        fi
-    done
-    echo "plugins installed: 5 of 5"
-    echo "l4dmultislots.cfg:  $({{engine}} exec "$name" grep -c '^l4d_' /data/left4dead2/cfg/sourcemod/l4dmultislots.cfg) cvars"
-
-    echo "waiting for the A2S self-check (up to 120s)..."
-    for _ in $(seq 1 60); do
-        if log_has "$name" "Self-check OK"; then
-            {{engine}} logs "$name" 2>&1 | grep -E "Self-check OK|Players:|Appending" || true
-
-            unknown="$({{engine}} logs "$name" 2>&1 \
-                | grep -o 'Unknown command "[^"]*"' | sort -u || true)"
-            unexpected="$(printf '%s\n' "${unknown}" \
-                | grep -v 'mat_bloom_scalefactor_scalar' | grep -v '^$' || true)"
-            if [ -n "${unexpected}" ]; then
-                echo "unknown console commands in the boot log:" >&2
-                printf '%s\n' "${unexpected}" >&2
-                echo "smoke test FAILED: the engine rejected a command the config uses" >&2
+        echo "waiting for the server to initialize (up to 300s)..."
+        local deadline=$((SECONDS + 300)) ready=0
+        while [ "${SECONDS}" -lt "${deadline}" ]; do
+            if {{engine}} exec "$name" test -x /data/srcds_run; then
+                ready=1
+                break
+            fi
+            if [ "$({{engine}} inspect -f '{{"{{.State.Running}}"}}' "$name" 2>/dev/null)" != "true" ]; then
+                {{engine}} logs --tail 40 "$name" 2>&1 || true
+                echo "smoke test FAILED: the container exited before initializing" >&2
                 exit 1
             fi
-            echo "unknown commands: none beyond the known engine-internal one"
-
-            echo "--- volume used: $({{engine}} exec "$name" du -sh /data | cut -f1) ---"
-            echo "smoke test passed"
-            exit 0
-        fi
-        if log_has "$name" "SELF-CHECK FAILED"; then
+            sleep 2
+        done
+        if [ "${ready}" -ne 1 ]; then
             {{engine}} logs --tail 40 "$name" 2>&1 || true
-            echo "smoke test FAILED: the server is not discoverable" >&2
+            echo "smoke test FAILED: server did not initialize within 300s" >&2
             exit 1
         fi
-        sleep 2
-    done
-    {{engine}} logs --tail 40 "$name" 2>&1 || true
-    echo "smoke test FAILED: no self-check line within 120s" >&2
-    exit 1
+
+        # Give the server time to load the plugin stack before judging it.
+        sleep 35
+
+        if [ "$({{engine}} logs "$name" 2>&1 | grep -cE '\[SM\].*(Unable|Error|Exception)' || true)" -gt 0 ]; then
+            {{engine}} logs "$name" 2>&1 | grep -E '\[SM\]' | sed -n '1,10p' || true
+            echo "smoke test FAILED: the plugin stack did not load (${mode})" >&2
+            exit 1
+        fi
+        local plugins=/data/left4dead2/addons/sourcemod/plugins plugin
+        for plugin in $present; do
+            if ! {{engine}} exec "$name" test -e "${plugins}/${plugin}.smx"; then
+                echo "smoke test FAILED: missing plugin ${plugin}.smx in the ${mode} mode" >&2
+                exit 1
+            fi
+        done
+        for plugin in $absent; do
+            if {{engine}} exec "$name" test -e "${plugins}/${plugin}.smx"; then
+                echo "smoke test FAILED: ${plugin}.smx should not be installed in the ${mode} mode" >&2
+                exit 1
+            fi
+        done
+        echo "plugins as expected for ${mode}: present [${present}], absent [${absent}]"
+
+        echo "waiting for the A2S self-check (up to 120s)..."
+        for _ in $(seq 1 60); do
+            if log_has "$name" "Self-check OK"; then
+                {{engine}} logs "$name" 2>&1 | grep -E "Self-check OK|Players:|Appending" || true
+                local unknown unexpected
+                unknown="$({{engine}} logs "$name" 2>&1 \
+                    | grep -o 'Unknown command "[^"]*"' | sort -u || true)"
+                unexpected="$(printf '%s\n' "${unknown}" \
+                    | grep -v 'mat_bloom_scalefactor_scalar' | grep -v '^$' || true)"
+                if [ -n "${unexpected}" ]; then
+                    echo "unknown console commands in the boot log:" >&2
+                    printf '%s\n' "${unexpected}" >&2
+                    echo "smoke test FAILED: the engine rejected a command the config uses (${mode})" >&2
+                    exit 1
+                fi
+                echo "unknown commands: none beyond the known engine-internal one"
+                return 0
+            fi
+            if log_has "$name" "SELF-CHECK FAILED"; then
+                {{engine}} logs --tail 40 "$name" 2>&1 || true
+                echo "smoke test FAILED: the server is not discoverable (${mode})" >&2
+                exit 1
+            fi
+            sleep 2
+        done
+        {{engine}} logs --tail 40 "$name" 2>&1 || true
+        echo "smoke test FAILED: no self-check line within 120s (${mode})" >&2
+        exit 1
+    }
+
+    boot 8players "left4dhooks l4dmultislots l4d_unreservelobby l4d_CreateSurvivorBot l4d2_block_no_steam_logon" ""
+    echo "l4dmultislots.cfg:  $({{engine}} exec "$name" grep -c '^l4d_' /data/left4dead2/cfg/sourcemod/l4dmultislots.cfg) cvars"
+    boot 4players "left4dhooks l4d2_block_no_steam_logon" "l4dmultislots l4d_unreservelobby l4d_CreateSurvivorBot"
+
+    echo "--- volume used: $({{engine}} exec "$name" du -sh /data | cut -f1) ---"
+    echo "smoke test passed"
 
 # Layer sizes per image.
 sizes:

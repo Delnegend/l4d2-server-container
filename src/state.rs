@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::config::Settings;
+use crate::config::{Mode, Settings};
 use crate::maps::names::Catalog;
 use crate::server::a2s;
 
@@ -126,12 +126,15 @@ pub struct AppState {
     restart_busy: AtomicBool,
     /// Titles of addon files named after Workshop IDs.
     pub steam_titles: Mutex<SteamTitles>,
+    /// The player mode the next engine start uses. `/mode` changes it.
+    mode: Mutex<Mode>,
 }
 
 impl AppState {
     /// Initialize shared state. `control` is the sending end of the channel
     /// whose receiving end the supervisor owns (see [`control_channel`]).
     pub fn new(settings: Settings, control: mpsc::Sender<Control>) -> Self {
+        let mode = Mode::load(&settings.data_dir);
         Self {
             settings,
             phase: watch::Sender::new(Phase::Installing("checking for updates".into())),
@@ -143,7 +146,24 @@ impl AppState {
             scan_tickets: AtomicU64::new(0),
             restart_busy: AtomicBool::new(false),
             steam_titles: Mutex::new(SteamTitles::default()),
+            mode: Mutex::new(mode),
         }
+    }
+
+    /// The player mode the next engine start uses.
+    pub fn mode(&self) -> Mode {
+        *self
+            .mode
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Choose the player mode for the next engine start.
+    pub fn set_mode(&self, mode: Mode) {
+        *self
+            .mode
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = mode;
     }
 
     /// Publish a new lifecycle phase.
@@ -249,6 +269,15 @@ mod tests {
             max_players: 8,
             bots: 0,
         }
+    }
+
+    /// The mode starts as four players and can be changed for the next start.
+    #[test]
+    fn the_player_mode_can_be_chosen() {
+        let app = state();
+        assert_eq!(app.mode(), Mode::FourPlayers);
+        app.set_mode(Mode::EightPlayers);
+        assert_eq!(app.mode(), Mode::EightPlayers);
     }
 
     /// A sleeping server takes a restart request (that is how it wakes) and

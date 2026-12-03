@@ -1,7 +1,7 @@
 //! The game's own configuration, written at every start: `server.cfg` from the
 //! settings, and the first-run `l4dmultislots.cfg` for the survivor plugin.
 
-use crate::config::{MAX_PLAYERS, Settings};
+use crate::config::{Mode, Settings};
 
 /// Settings of the `l4dmultislots` plugin, written to
 /// `cfg/sourcemod/l4dmultislots.cfg` on the first start only. Without it the
@@ -18,10 +18,26 @@ l4d_multislots_min_survivors \"8\"
 l4d_multislots_spawn_survivors_roundstart \"1\"
 ";
 
+/// What the eight-player mode adds to `server.cfg`. A Steam lobby is what caps a
+/// co-op campaign at four survivors, so the lobby is dropped (l4dtoolz).
+/// `sv_maxplayers` is the player cap, and `precache_all_survivors` stops
+/// crashes when more than four different survivors are in play. The four-player
+/// mode has none of this: it keeps the lobby, and l4dtoolz is not loaded.
+const EIGHT_PLAYER_CVARS: &str = "
+// Eight players.
+sv_force_unreserved 1
+sv_maxplayers {max}
+precache_all_survivors 1
+";
+
 /// The text of `server.cfg` before the operator's own `server_custom.cfg` is
 /// added below it. The text values were already checked to hold no quote or
 /// line break.
-pub(super) fn server_cfg(s: &Settings) -> String {
+pub(super) fn server_cfg(s: &Settings, mode: Mode) -> String {
+    let extra = match mode {
+        Mode::EightPlayers => EIGHT_PLAYER_CVARS.replace("{max}", &mode.max_players().to_string()),
+        Mode::FourPlayers => String::new(),
+    };
     format!(
         "\
 // Written by l4d2d at every start, so edits here are lost. Put your own cvars
@@ -65,21 +81,13 @@ log on
 sv_logecho 1
 sv_logfile 1
 sv_log_onefile 0
-
-// Eight players. A Steam lobby is what caps a co-op campaign at four
-// survivors, so the lobby is dropped (l4dtoolz). sv_maxplayers is the player
-// cap, and precache_all_survivors stops crashes when more than four different
-// survivors are in play.
-sv_force_unreserved 1
-sv_maxplayers {max}
-precache_all_survivors 1
-",
+{extra}",
         name = s.server_name,
         rcon = s.rcon_password,
         password = s.server_password,
         group = s.steam_group_id,
         exclusive = s.steam_group_exclusive,
-        max = MAX_PLAYERS,
+        extra = extra,
     )
 }
 
@@ -113,7 +121,7 @@ mod tests {
         let s = settings(&[]);
         let rcon = format!("rcon_password \"{}\"", s.rcon_password);
         let name = format!("hostname \"{}\"", s.server_name);
-        let cfg = server_cfg(&s);
+        let cfg = server_cfg(&s, Mode::EightPlayers);
         assert_eq!(
             effective(&cfg),
             [
@@ -145,6 +153,26 @@ mod tests {
         );
     }
 
+    /// Four players is the same file without the eight-player block: the lobby
+    /// is kept, and none of those cvars (which l4dtoolz provides) is written.
+    #[test]
+    fn four_players_leaves_out_the_eight_player_block() {
+        let s = settings(&[]);
+        let eight = server_cfg(&s, Mode::EightPlayers);
+        let four = server_cfg(&s, Mode::FourPlayers);
+        let (eight, four) = (effective(&eight), effective(&four));
+        assert_eq!(four, eight[..eight.len() - 3]);
+        assert_eq!(
+            eight[eight.len() - 3..],
+            [
+                "sv_force_unreserved 1",
+                "sv_maxplayers 8",
+                "precache_all_survivors 1"
+            ]
+        );
+        assert!(four.contains(&"sv_allow_lobby_connect_only 0"));
+    }
+
     /// The settings end up in the file, and the plugin file keeps its values.
     #[test]
     fn settings_are_written() {
@@ -154,7 +182,7 @@ mod tests {
             ("STEAM_GROUP_ID", "123456"),
             ("STEAM_GROUP_EXCLUSIVE", "1"),
         ]);
-        let cfg = server_cfg(&s);
+        let cfg = server_cfg(&s, Mode::EightPlayers);
         for line in [
             "hostname \"My Server\"",
             "sv_password \"joinme\"",

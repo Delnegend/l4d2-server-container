@@ -2,6 +2,7 @@
 //! files on the volume, link the mod overlay, write admins and server.cfg.
 //! A straight port of what entrypoint.py used to do.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{BufReader, Read, Write as _};
@@ -14,7 +15,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 
-use crate::config::Settings;
+use crate::config::{Mode, Settings};
 use crate::log::fail;
 use crate::net::download::{self, human_size};
 use crate::setup::server_cfg;
@@ -31,6 +32,25 @@ const SUMS_FILE: &str = "sha256sums.txt";
 /// short and the install cannot be trusted.
 const INSTALLING_MARKER: &str = ".installing";
 
+/// Overlay files used only by the eight-player mode.
+const EIGHT_PLAYER_FILES: &[&str] = &[
+    "l4dtoolz.so",
+    "l4dtoolz.vdf",
+    "l4dmultislots.smx",
+    "l4d_CreateSurvivorBot.smx",
+    "l4d_unreservelobby.smx",
+    "l4d_CreateSurvivorBot.txt",
+    "l4dmultislots.phrases.txt",
+];
+
+/// The overlay file names `mode` leaves out of `addons/`.
+fn overlay_excludes(mode: Mode) -> HashSet<&'static str> {
+    match mode {
+        Mode::EightPlayers => HashSet::new(),
+        Mode::FourPlayers => EIGHT_PLAYER_FILES.iter().copied().collect(),
+    }
+}
+
 /// Install server files and prepare the game configuration before startup.
 pub async fn run(app_state: &AppState) -> Result<(), String> {
     let s = &app_state.settings;
@@ -43,7 +63,9 @@ pub async fn run(app_state: &AppState) -> Result<(), String> {
 
     let game_dir = setup_game_files(&s.data_dir)
         .map_err(|e| fail(&[format!("Could not prepare {}: {e:#}", s.data_dir.display())]))?;
-    setup_mods(s, &game_dir)
+    let mode = app_state.mode();
+    info!("Player mode: {}.", mode.label());
+    setup_mods(s, &game_dir, mode)
         .map_err(|e| fail(&[format!("Could not link the mod overlay: {e:#}")]))?;
 
     let srcds_run = s.data_dir.join("srcds_run");
@@ -60,8 +82,21 @@ pub async fn run(app_state: &AppState) -> Result<(), String> {
             "shadows the image install.".into(),
         ]));
     }
-    setup_config(s, &game_dir)?;
+    setup_config(s, &game_dir, mode)?;
     Ok(())
+}
+
+/// Set up the mods and `server.cfg` for `mode`, for a server that is already
+/// installed. The supervisor calls it when `/mode` changed the mode.
+///
+/// # Errors
+/// Returns a ready-to-print message when the links or the file cannot be written.
+pub fn apply_mode(s: &Settings, mode: Mode) -> Result<(), String> {
+    info!("Switching to {} mode.", mode.label());
+    let game_dir = s.game_dir();
+    setup_mods(s, &game_dir, mode)
+        .map_err(|e| fail(&[format!("Could not link the mod overlay: {e:#}")]))?;
+    setup_config(s, &game_dir, mode)
 }
 
 // ---------------------------------------------------------------------------
@@ -541,17 +576,52 @@ fn setup_game_files(data_dir: &Path) -> Result<PathBuf> {
     Ok(game_dir)
 }
 
-/// Mirror `src` into `dst`: real directories, symlinked files.
-fn link_overlay_tree(src: &Path, dst: &Path) -> Result<()> {
+/// Every symlink under `dir` (not following linked directories).
+fn symlinks_under(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(t) if t.is_symlink() => out.push(path),
+            Ok(t) if t.is_dir() => symlinks_under(&path, out),
+            _ => {}
+        }
+    }
+}
+
+/// Remove the links into the overlay that have one of the given names.
+fn unlink_overlay_links(addons: &Path, overlay: &Path, only: &HashSet<&str>) -> Result<()> {
+    let mut links = Vec::new();
+    symlinks_under(addons, &mut links);
+    for link in links {
+        let name = link.file_name().unwrap_or_default().to_string_lossy();
+        if !only.contains(name.as_ref()) {
+            continue;
+        }
+        if fs::read_link(&link).is_ok_and(|target| target.starts_with(overlay)) {
+            fs::remove_file(&link)?;
+        }
+    }
+    Ok(())
+}
+
+/// Mirror `src` into `dst`: real directories, symlinked files, without the
+/// names in `exclude`.
+fn link_overlay_tree(src: &Path, dst: &Path, exclude: &HashSet<&str>) -> Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let name = entry.file_name();
+        if exclude.contains(name.to_string_lossy().as_ref()) {
+            continue;
+        }
         let src_path = entry.path();
         let target = dst.join(&name);
         let file_type = entry.file_type()?;
         if file_type.is_dir() {
-            link_overlay_tree(&src_path, &target)?;
+            link_overlay_tree(&src_path, &target, exclude)?;
         } else {
             if target.symlink_metadata().is_ok() {
                 fs::remove_file(&target)?;
@@ -562,17 +632,22 @@ fn link_overlay_tree(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Link the mod overlay into `addons/`, write the plugin's first-run settings
-/// and the administrator list.
-fn setup_mods(s: &Settings, game_dir: &Path) -> Result<()> {
+/// Link the mod overlay for `mode` into `addons/`, write the survivor plugin's
+/// first-run settings (eight players only) and the administrator list.
+fn setup_mods(s: &Settings, game_dir: &Path, mode: Mode) -> Result<()> {
     let addons = game_dir.join("addons");
     let overlay_addons = s.overlay_dir.join("left4dead2/addons");
+    let exclude = overlay_excludes(mode);
+    // Links the mode leaves out may be there from the other mode.
+    if !exclude.is_empty() && addons.is_dir() {
+        unlink_overlay_links(&addons, &s.overlay_dir, &exclude)?;
+    }
     if overlay_addons.is_dir() {
-        link_overlay_tree(&overlay_addons, &addons)?;
+        link_overlay_tree(&overlay_addons, &addons, &exclude)?;
     }
 
     let multislots = game_dir.join("cfg/sourcemod/l4dmultislots.cfg");
-    if !multislots.exists() {
+    if mode == Mode::EightPlayers && !multislots.exists() {
         if let Some(parent) = multislots.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -637,7 +712,7 @@ fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
 }
 
 /// Write `server.cfg` and append the operator's persistent overrides.
-fn setup_config(s: &Settings, game_dir: &Path) -> Result<(), String> {
+fn setup_config(s: &Settings, game_dir: &Path, mode: Mode) -> Result<(), String> {
     let config_error = |e: std::io::Error| fail(&[format!("Could not write server.cfg: {e:#}")]);
     let cfg_dir = game_dir.join("cfg");
     fs::create_dir_all(&cfg_dir).map_err(config_error)?;
@@ -665,7 +740,7 @@ fn setup_config(s: &Settings, game_dir: &Path) -> Result<(), String> {
         .map_err(config_error)?;
     }
 
-    let mut rendered = server_cfg::server_cfg(s);
+    let mut rendered = server_cfg::server_cfg(s, mode);
     if fs::metadata(&custom_cfg).is_ok_and(|m| m.is_file() && m.len() > 0) {
         info!(
             "Appending persistent overrides from {}...",
@@ -731,6 +806,47 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// Switching the mode relinks the overlay: the eight-player files appear and
+    /// disappear, the rest stays, and the survivor plugin's settings are only
+    /// written for eight players.
+    #[test]
+    fn switching_the_mode_relinks_the_overlay() {
+        let dir = TempDir::new();
+        let (overlay, data) = (dir.0.join("overlay"), dir.0.join("data"));
+        let ovl = overlay.join("left4dead2/addons");
+        for file in [
+            "l4dtoolz.so",
+            "sourcemod/plugins/l4dmultislots.smx",
+            "sourcemod/plugins/left4dhooks.smx",
+        ] {
+            let path = ovl.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, b"x").unwrap();
+        }
+        let settings = Settings::from_lookup(&|key| match key {
+            "DATA_DIR" => Some(data.display().to_string()),
+            "OVERLAY_DIR" => Some(overlay.display().to_string()),
+            _ => None,
+        })
+        .unwrap();
+        let game = data.join("left4dead2");
+        let linked = |file: &str| game.join("addons").join(file).symlink_metadata().is_ok();
+
+        setup_mods(&settings, &game, Mode::EightPlayers).unwrap();
+        assert!(linked("l4dtoolz.so") && linked("sourcemod/plugins/l4dmultislots.smx"));
+        assert!(game.join("cfg/sourcemod/l4dmultislots.cfg").is_file());
+
+        setup_mods(&settings, &game, Mode::FourPlayers).unwrap();
+        assert!(!linked("l4dtoolz.so") && !linked("sourcemod/plugins/l4dmultislots.smx"));
+        assert!(
+            linked("sourcemod/plugins/left4dhooks.smx"),
+            "shared files stay"
+        );
+
+        setup_mods(&settings, &game, Mode::EightPlayers).unwrap();
+        assert!(linked("l4dtoolz.so") && linked("sourcemod/plugins/l4dmultislots.smx"));
     }
 
     /// Put the files of a finished install into `dir`.

@@ -4,6 +4,7 @@
 //! |---|---|
 //! | `/status` | `status.rs` |
 //! | `/restart` | `restart.rs` |
+//! | `/mode` | `mode.rs` |
 //! | `/download-map` | `download_map/` (form, parsing, running, installing files, result text) |
 //! | `/change-map` | `change_map.rs` |
 //! | `/delete-map` | `delete_map.rs` |
@@ -23,6 +24,7 @@ mod change_map;
 mod delete_map;
 mod download_map;
 mod loaded;
+mod mode;
 mod restart;
 mod screen;
 mod session;
@@ -37,6 +39,7 @@ pub(super) fn all() -> Vec<poise::Command<Data, Error>> {
     vec![
         status::status(),
         restart::restart(),
+        mode::mode(),
         download_map::download_map(),
         change_map::change_map(),
         delete_map::delete_map(),

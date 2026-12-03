@@ -294,6 +294,7 @@ mod tests {
                 == [
                     "status",
                     "restart",
+                    "mode",
                     "download-map",
                     "change-map",
                     "delete-map"

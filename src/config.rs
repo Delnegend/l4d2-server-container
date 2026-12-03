@@ -23,9 +23,62 @@ const PASSWORD_ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrs
 /// Engine arguments whose following value is a secret and is never logged.
 const SECRET_ARGS: &[&str] = &["rcon_password", "sv_password", "password"];
 
-/// The most players the server takes: the `+maxplayers` argument and the
-/// `sv_maxplayers` cvar.
-pub const MAX_PLAYERS: u8 = 8;
+/// How many players the server takes, and which mods go with it. Chosen in
+/// Discord with `/mode`, remembered in `.mode` on the data volume.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Eight players: `l4dtoolz` and the survivor plugins, and no Steam lobby.
+    EightPlayers,
+    /// Four players: `SourceMod` without those, and the Steam lobby kept, so
+    /// the in-game Invite Friends button works.
+    FourPlayers,
+}
+
+impl Mode {
+    /// The `+maxplayers` argument, and what `sv_maxplayers` is set to.
+    pub const fn max_players(self) -> u8 {
+        match self {
+            Self::EightPlayers => 8,
+            Self::FourPlayers => 4,
+        }
+    }
+
+    /// How the mode is named to people.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::EightPlayers => "8 players",
+            Self::FourPlayers => "4 players",
+        }
+    }
+
+    /// How the mode is written to `.mode`.
+    const fn token(self) -> &'static str {
+        match self {
+            Self::EightPlayers => "8players",
+            Self::FourPlayers => "4players",
+        }
+    }
+
+    /// The remembered mode in `data_dir`: four players when nothing usable is
+    /// there, which is how a new server starts.
+    pub fn load(data_dir: &std::path::Path) -> Self {
+        match std::fs::read_to_string(data_dir.join(".mode"))
+            .as_deref()
+            .map(str::trim)
+        {
+            Ok("8players") => Self::EightPlayers,
+            _ => Self::FourPlayers,
+        }
+    }
+
+    /// Remember the mode in `data_dir`.
+    ///
+    /// # Errors
+    /// Returns an error when the file cannot be written.
+    pub fn save(self, data_dir: &std::path::Path) -> std::io::Result<()> {
+        std::fs::write(data_dir.join(".mode"), format!("{}\n", self.token()))
+    }
+}
 
 /// Credentials and access restrictions for the Discord bot.
 #[derive(Clone)]
@@ -394,7 +447,7 @@ impl Settings {
     }
 
     /// Return the game directory within the data volume.
-    fn game_dir(&self) -> PathBuf {
+    pub fn game_dir(&self) -> PathBuf {
         self.data_dir.join("left4dead2")
     }
 
@@ -403,8 +456,8 @@ impl Settings {
         self.game_dir().join("addons")
     }
 
-    /// The full `srcds_run` command line, program first.
-    pub fn srcds_command(&self) -> Vec<String> {
+    /// The full `srcds_run` command line for `mode`, program first.
+    pub fn srcds_command(&self, mode: Mode) -> Vec<String> {
         let mut cmd: Vec<String> = [
             "./srcds_run",
             // srcds_run would otherwise loop on crashes itself; the daemon
@@ -425,7 +478,7 @@ impl Settings {
             "+map".to_string(),
             START_MAP.to_string(),
             "+maxplayers".to_string(),
-            MAX_PLAYERS.to_string(),
+            mode.max_players().to_string(),
         ]);
         cmd.extend(shlex::split(&self.extra_args).unwrap_or_default());
         cmd
@@ -518,6 +571,30 @@ mod tests {
         for bad in ["-1", "soon", "1.5", ""] {
             let text = refusal(&[("IDLE_STOP_MINUTES", bad)]);
             assert!(text.contains("IDLE_STOP_MINUTES"), "{bad}: {text}");
+        }
+    }
+
+    /// The player mode is remembered in `.mode`; a missing or unreadable file
+    /// means four players, and the player cap follows the mode.
+    #[test]
+    fn the_player_mode_is_remembered() {
+        let dir = std::env::temp_dir().join(format!("l4d2d-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(Mode::load(&dir), Mode::FourPlayers, "nothing saved yet");
+        Mode::EightPlayers.save(&dir).unwrap();
+        assert_eq!(Mode::load(&dir), Mode::EightPlayers);
+        Mode::FourPlayers.save(&dir).unwrap();
+        assert_eq!(Mode::load(&dir), Mode::FourPlayers);
+        std::fs::write(dir.join(".mode"), "nonsense").unwrap();
+        assert_eq!(Mode::load(&dir), Mode::FourPlayers, "unreadable means four");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let settings = load(&[]).unwrap();
+        for (mode, cap) in [(Mode::EightPlayers, "8"), (Mode::FourPlayers, "4")] {
+            let command = settings.srcds_command(mode);
+            let at = command.iter().position(|a| a == "+maxplayers").unwrap();
+            assert_eq!(command[at + 1], cap);
         }
     }
 
