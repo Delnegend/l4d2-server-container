@@ -51,7 +51,8 @@ It uses port 27099 and a throw-away volume under `.smoke/`, boots the image twic
 | `src/state.rs` | State shared by the Discord bot and the supervisor. |
 | `src/log.rs` | One `tracing` subscriber (level and module on each line; `RUST_LOG` changes the detail) and the banner for configuration errors. Log with `tracing::info!`, `warn!` and `error!`: there is no custom logging macro. |
 | `src/setup/` | The start-up setup (files below). |
-| `src/setup/bootstrap.rs` | Install or update the server files, link mods, write admins and `server.cfg`. |
+| `src/setup/bootstrap.rs` | Prepare the install for the engine: link mods, write admins and `server.cfg`. |
+| `src/setup/vanilla.rs` | The game files: installed and newest build, download, checksums, unpacking. |
 | `src/setup/server_cfg.rs` | The text of `server.cfg` (built from the settings) and the first-run `l4dmultislots.cfg`. |
 | `src/server/` | The game process and talking to it (files below). |
 | `src/server/supervisor.rs` | Runs the engine, restarts it on crash or request, stops it cleanly, reaps orphans. |

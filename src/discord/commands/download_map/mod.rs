@@ -18,7 +18,7 @@ use poise::serenity_prelude as serenity;
 use tracing::warn;
 
 use super::loaded::load;
-use super::restart::{ALREADY_RESTARTING, stop_for_restart, wait_until_back};
+use super::restart::{ALREADY_RESTARTING, wait_until_back};
 use super::screen::{Screen, busy, done_screen};
 use crate::discord::Context;
 use crate::net::fetch::Fetcher;
@@ -212,7 +212,7 @@ async fn restart(progress: &Progress<'_>) -> String {
     let _ = progress
         .edit(busy(DOWNLOAD_TITLE, "Stopping the server..."))
         .await;
-    match stop_for_restart(shared).await {
+    match shared.request_restart().await {
         Ok(true) => {
             let _ = progress
                 .edit(busy(DOWNLOAD_TITLE, "Server stopped; starting it again..."))

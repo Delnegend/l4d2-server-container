@@ -4,9 +4,11 @@ use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use anyhow::Result;
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::timeout;
 
 use crate::config::{Mode, Settings};
 use crate::maps::names::Catalog;
@@ -235,6 +237,19 @@ impl AppState {
             .map(|_| RestartGuard(&self.restart_busy))
     }
 
+    /// Ask the supervisor to stop the engine and wait for the old process to
+    /// stop; the supervisor then starts it again. `false` means it did not stop
+    /// within 60 seconds, or the supervisor dropped the request without
+    /// confirming the stop.
+    ///
+    /// # Errors
+    /// Returns an error if the supervisor's control channel is closed.
+    pub async fn request_restart(&self) -> Result<bool> {
+        let (done, stopped) = oneshot::channel();
+        self.control.send(Control::Restart { done }).await?;
+        Ok(confirmed(&timeout(Duration::from_secs(60), stopped).await))
+    }
+
     /// Return the most recently discovered query address.
     pub fn query_addr(&self) -> Option<SocketAddr> {
         *self
@@ -242,6 +257,13 @@ impl AppState {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+}
+
+/// Whether the supervisor confirmed the stop: a dropped sender or a timeout is not.
+const fn confirmed(
+    waited: &Result<Result<(), oneshot::error::RecvError>, tokio::time::error::Elapsed>,
+) -> bool {
+    matches!(waited, Ok(Ok(())))
 }
 
 /// Tests for the shared state.
@@ -348,6 +370,23 @@ mod tests {
         assert!(!titles.known.contains_key("222"));
         assert!(titles.asked.contains("111") && titles.asked.contains("222"));
         assert!(!titles.asked.contains("333"), "never answered");
+    }
+
+    /// Only a real confirmation counts as stopped.
+    #[tokio::test]
+    async fn a_dropped_confirmation_is_not_a_stop() {
+        let (done, stopped) = oneshot::channel();
+        done.send(()).unwrap();
+        assert!(confirmed(&timeout(Duration::from_secs(1), stopped).await));
+
+        let (done, stopped) = oneshot::channel::<()>();
+        drop(done);
+        assert!(!confirmed(&timeout(Duration::from_secs(1), stopped).await));
+
+        let (_done, stopped) = oneshot::channel::<()>();
+        assert!(!confirmed(
+            &timeout(Duration::from_millis(10), stopped).await
+        ));
     }
 
     /// Only one restart at a time, and the claim comes back when it is dropped.

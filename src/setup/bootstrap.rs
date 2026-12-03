@@ -5,32 +5,17 @@
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{BufReader, Read, Write as _};
+use std::io::Write as _;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
-use serde::Deserialize;
-use sha2::{Digest, Sha256};
+use anyhow::Result;
 use tracing::{info, warn};
 
 use crate::config::{Mode, Settings};
 use crate::log::fail;
-use crate::net::download::{self, human_size};
-use crate::setup::server_cfg;
-use crate::state::{AppState, Phase};
-
-/// Repository hosting packaged vanilla server releases.
-const RELEASE_REPO: &str = "Delnegend/l4d2-server-container";
-
-/// Name of the checksum list inside a release.
-const SUMS_FILE: &str = "sha256sums.txt";
-
-/// File in the data directory that exists while server files are being
-/// unpacked. If it is still there at the next start, the unpacking was cut
-/// short and the install cannot be trusted.
-const INSTALLING_MARKER: &str = ".installing";
+use crate::setup::{server_cfg, vanilla};
+use crate::state::AppState;
 
 /// Overlay files used only by the eight-player mode.
 const EIGHT_PLAYER_FILES: &[&str] = &[
@@ -53,14 +38,22 @@ fn overlay_excludes(mode: Mode) -> HashSet<&'static str> {
 
 /// Install server files and prepare the game configuration before startup.
 pub async fn run(app_state: &AppState) -> Result<(), String> {
-    let s = &app_state.settings;
     info!(
         "Left 4 Dead 2 Linux Dedicated Server (l4d2d {})",
         env!("CARGO_PKG_VERSION")
     );
+    vanilla::ensure_server_files(app_state).await?;
+    prepare(app_state)
+}
 
-    ensure_server_files(app_state).await?;
-
+/// Everything that has to be in place around the server files before the
+/// engine starts: game folders, mod links, `server.cfg`. Run again after the
+/// files were replaced by an update.
+///
+/// # Errors
+/// Returns a ready-to-print message when a step fails.
+pub fn prepare(app_state: &AppState) -> Result<(), String> {
+    let s = &app_state.settings;
     let game_dir = setup_game_files(&s.data_dir)
         .map_err(|e| fail(&[format!("Could not prepare {}: {e:#}", s.data_dir.display())]))?;
     let mode = app_state.mode();
@@ -82,8 +75,7 @@ pub async fn run(app_state: &AppState) -> Result<(), String> {
             "shadows the image install.".into(),
         ]));
     }
-    setup_config(s, &game_dir, mode)?;
-    Ok(())
+    setup_config(s, &game_dir, mode)
 }
 
 /// Set up the mods and `server.cfg` for `mode`, for a server that is already
@@ -97,454 +89,6 @@ pub fn apply_mode(s: &Settings, mode: Mode) -> Result<(), String> {
     setup_mods(s, &game_dir, mode)
         .map_err(|e| fail(&[format!("Could not link the mod overlay: {e:#}")]))?;
     setup_config(s, &game_dir, mode)
-}
-
-// ---------------------------------------------------------------------------
-// Server files
-// ---------------------------------------------------------------------------
-
-/// GitHub release metadata needed to install a server.
-#[derive(Deserialize)]
-struct Release {
-    /// Release version tag.
-    tag_name: String,
-    /// Downloadable release assets.
-    #[serde(default)]
-    assets: Vec<Asset>,
-}
-
-/// Downloadable GitHub release asset.
-#[derive(Deserialize, Clone)]
-struct Asset {
-    /// Asset filename.
-    name: String,
-    /// Published size, when available.
-    size: Option<u64>,
-    /// Direct download URL.
-    browser_download_url: String,
-}
-
-/// Determine the installed vanilla version from its marker or Steam metadata.
-fn installed_tag(data_dir: &Path) -> String {
-    if let Ok(tag) = fs::read_to_string(data_dir.join(".vanilla_version")) {
-        let tag = tag.trim();
-        if !tag.is_empty() {
-            return tag.to_string();
-        }
-    }
-    let inf = fs::read_to_string(data_dir.join("left4dead2/steam.inf")).unwrap_or_default();
-    inf.lines()
-        .find_map(|line| {
-            let (key, value) = line.split_once('=')?;
-            key.trim()
-                .eq_ignore_ascii_case("patchversion")
-                .then(|| format!("vanilla-{}", value.trim()))
-        })
-        .unwrap_or_default()
-}
-
-/// What is on the volume: `None` when there is no usable install (nothing
-/// there, or an unpacking that was interrupted), otherwise the installed
-/// version tag, which is empty when it cannot be told.
-fn complete_install(data_dir: &Path) -> Option<String> {
-    let present = data_dir.join("srcds_run").is_file() && data_dir.join("left4dead2").is_dir();
-    let interrupted = data_dir.join(INSTALLING_MARKER).exists();
-    (present && !interrupted).then(|| installed_tag(data_dir))
-}
-
-/// Fetch the newest vanilla release from GitHub.
-async fn fetch_latest_release(s: &Settings, client: &reqwest::Client) -> Result<Option<Release>> {
-    let url = format!("https://api.github.com/repos/{RELEASE_REPO}/releases?per_page=10");
-    let mut req = client
-        .get(&url)
-        .header("Accept", "application/vnd.github+json")
-        .timeout(Duration::from_secs(15));
-    if let Some(token) = &s.github_token {
-        req = req.bearer_auth(token);
-    }
-    let releases: Vec<Release> = req.send().await?.error_for_status()?.json().await?;
-    Ok(releases
-        .into_iter()
-        .find(|r| r.tag_name.starts_with("vanilla-")))
-}
-
-/// Install or update server files, retaining an existing install if offline.
-async fn ensure_server_files(app_state: &AppState) -> Result<(), String> {
-    let s = &app_state.settings;
-    let data_dir = &s.data_dir;
-    let interrupted = data_dir.join(INSTALLING_MARKER).exists();
-    let installed_tag = complete_install(data_dir);
-    let has_installed = installed_tag.is_some();
-    let installed = installed_tag.unwrap_or_default();
-    if interrupted {
-        warn!(
-            "A previous install in {} was cut short; installing again over it.",
-            data_dir.display()
-        );
-    }
-    let client = download::client()
-        .map_err(|e| fail(&[format!("Could not create download client: {e:#}")]))?;
-
-    info!("Checking for Left 4 Dead 2 server updates from {RELEASE_REPO}...");
-    let release = match fetch_latest_release(s, &client).await {
-        Ok(r) => r,
-        Err(e) if has_installed => {
-            let shown = if installed.is_empty() {
-                "unknown"
-            } else {
-                &installed
-            };
-            warn!(
-                "Could not check for updates ({e:#}). Continuing with installed version ({shown})."
-            );
-            return Ok(());
-        }
-        Err(e) => {
-            return Err(fail(&[
-                format!("Failed to check releases on {RELEASE_REPO}: {e:#}"),
-                String::new(),
-                format!(
-                    "No complete server install found in {} and GitHub could not be reached.",
-                    data_dir.display()
-                ),
-                "Check the network and restart the container.".into(),
-            ]));
-        }
-    };
-
-    let Some(release) = release else {
-        if has_installed {
-            info!("No vanilla release found on {RELEASE_REPO}. Continuing with installed version.");
-            return Ok(());
-        }
-        return Err(fail(&[
-            format!(
-                "No server install found in {}, and no 'vanilla-*' releases exist on {RELEASE_REPO}.",
-                data_dir.display()
-            ),
-            String::new(),
-            "Run the Upstream Vanilla Release workflow on GitHub to package and publish the server files.".into(),
-        ]));
-    };
-
-    let target = release.tag_name.clone();
-    if has_installed && installed == target {
-        info!(
-            "Server files in {} are up to date ({target}).",
-            data_dir.display()
-        );
-        return Ok(());
-    }
-    if has_installed {
-        let from = if installed.is_empty() {
-            "unknown"
-        } else {
-            &installed
-        };
-        info!(
-            "Updating server files in {}: {from} -> {target}...",
-            data_dir.display()
-        );
-    } else {
-        info!(
-            "Installing vanilla server ({target}) into {}...",
-            data_dir.display()
-        );
-    }
-
-    let download_dir = data_dir.join(".download");
-    // Leftovers of a killed run could be mistaken for this release's files.
-    let _ = fs::remove_dir_all(&download_dir);
-    let result = install_release(app_state, &client, &release, &download_dir).await;
-    let _ = fs::remove_dir_all(&download_dir);
-    match result {
-        Ok(()) => {
-            info!("Server files ready ({target}).");
-            Ok(())
-        }
-        Err(e) => Err(fail(&[format!("Installing {target} failed: {e:#}")])),
-    }
-}
-
-/// Download, verify and unpack the assets of a release.
-async fn install_release(
-    app_state: &AppState,
-    client: &reqwest::Client,
-    release: &Release,
-    download_dir: &Path,
-) -> Result<()> {
-    let data_dir = app_state.settings.data_dir.clone();
-    let assets: Vec<Asset> = release
-        .assets
-        .iter()
-        .filter(|a| {
-            a.name.ends_with(".tar.zst") || a.name.contains(".tar.zst.part") || a.name == SUMS_FILE
-        })
-        .cloned()
-        .collect();
-    if !assets.iter().any(|a| a.name.contains(".tar.zst")) {
-        bail!(
-            "release {} contains no .tar.zst archive assets",
-            release.tag_name
-        );
-    }
-    let archives: Vec<String> = assets
-        .iter()
-        .filter(|a| a.name != SUMS_FILE)
-        .map(|a| a.name.clone())
-        .collect();
-    let total_parts = archives.len();
-    fs::create_dir_all(download_dir)?;
-
-    let mut part: usize = 1;
-    for asset in &assets {
-        let dest = download_dir.join(&asset.name);
-        let is_sums = asset.name == SUMS_FILE;
-        if let (Ok(meta), Some(size)) = (fs::metadata(&dest), asset.size)
-            && meta.is_file()
-            && meta.len() == size
-        {
-            if !is_sums {
-                part = part.saturating_add(1);
-            }
-            continue;
-        }
-        let label = if is_sums {
-            info!("Downloading checksums ({SUMS_FILE})...");
-            "checksums".to_string()
-        } else {
-            info!(
-                "Downloading part {part}/{total_parts}: {} ({})...",
-                asset.name,
-                human_size(asset.size.unwrap_or(0))
-            );
-            let l = format!("part {part}/{total_parts}");
-            part = part.saturating_add(1);
-            l
-        };
-        download_with_retry(app_state, client, asset, &dest, &label).await?;
-    }
-
-    app_state.set_phase(Phase::Installing("verifying".into()));
-    let dir = download_dir.to_path_buf();
-    let names = archives.clone();
-    tokio::task::spawn_blocking(move || verify_checksums(&dir, &names)).await??;
-
-    app_state.set_phase(Phase::Installing("unpacking".into()));
-    // From here until the version file is written the files on the volume are
-    // a mix of old and new; the marker tells the next start not to trust them.
-    let marker = data_dir.join(INSTALLING_MARKER);
-    fs::write(&marker, format!("{}\n", release.tag_name))?;
-    let dir = download_dir.to_path_buf();
-    let dest = data_dir.clone();
-    tokio::task::spawn_blocking(move || extract(&dir, &dest, &archives)).await??;
-
-    fs::write(
-        data_dir.join(".vanilla_version"),
-        format!("{}\n", release.tag_name),
-    )?;
-    fs::remove_file(&marker)?;
-    Ok(())
-}
-
-/// Download one release asset with retries and progress reporting.
-async fn download_with_retry(
-    app_state: &AppState,
-    client: &reqwest::Client,
-    asset: &Asset,
-    dest: &Path,
-    label: &str,
-) -> Result<()> {
-    let total = asset.size.filter(|&n| n > 0);
-    let mut last_err = None;
-    for attempt in 0..4 {
-        if attempt > 0 {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
-        let mut last_pct = None;
-        let mut last_log = Instant::now();
-        let result = download::to_file(
-            client.get(&asset.browser_download_url),
-            dest,
-            None,
-            |done, _| {
-                let Some(total) = total else { return };
-                let pct = u128::from(done)
-                    .saturating_mul(100)
-                    .checked_div(u128::from(total))
-                    .unwrap_or_default();
-                if (Some(pct) != last_pct && pct % 10 == 0)
-                    || last_log.elapsed() >= Duration::from_secs(3)
-                {
-                    last_pct = Some(pct);
-                    last_log = Instant::now();
-                    info!(
-                        "  [{}] {pct:3}% ({}/{})",
-                        bar(done, total),
-                        mb(done),
-                        mb(total)
-                    );
-                    app_state.set_phase(Phase::Installing(format!("{label}, {pct}%")));
-                }
-            },
-        )
-        .await;
-        match result {
-            Ok(_) => {
-                if let Some(total) = total
-                    && last_pct != Some(100)
-                {
-                    info!(
-                        "  [{}] 100% ({}/{})",
-                        bar(total, total),
-                        mb(total),
-                        mb(total)
-                    );
-                }
-                return Ok(());
-            }
-            Err(e) => last_err = Some(e),
-        }
-    }
-    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("download failed without an error")))
-        .with_context(|| format!("failed to download {}", asset.name))
-}
-
-/// Render a fixed-width download progress bar.
-fn bar(done: u64, total: u64) -> String {
-    let filled = usize::try_from(
-        u128::from(done)
-            .saturating_mul(25)
-            .checked_div(u128::from(total.max(1)))
-            .unwrap_or_default()
-            .min(25),
-    )
-    .unwrap_or(25);
-    format!(
-        "{}{}",
-        "=".repeat(filled),
-        "-".repeat(25_usize.saturating_sub(filled))
-    )
-}
-
-/// Format a byte count in mebibytes for progress output.
-fn mb(bytes: u64) -> String {
-    let whole = bytes / 1_048_576;
-    let tenth = (bytes % 1_048_576)
-        .saturating_mul(10)
-        .saturating_add(524_288)
-        / 1_048_576;
-    format!("{}.{:01} MB", whole.saturating_add(tenth / 10), tenth % 10)
-}
-
-/// The SHA-256 of a file, as lowercase hex.
-fn sha256_hex(path: &Path) -> Result<String> {
-    let mut hasher = Sha256::new();
-    let mut file = BufReader::with_capacity(1 << 20, fs::File::open(path)?);
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(buf.get(..n).unwrap_or_default());
-    }
-    Ok(hasher.finalize().iter().fold(String::new(), |mut hex, b| {
-        let _ = write!(hex, "{b:02x}");
-        hex
-    }))
-}
-
-/// Check the downloaded `archives` against the release's checksum list. Every
-/// archive must be listed and match. A release without a checksum list is
-/// installed unchecked (with a warning), as before.
-fn verify_checksums(download_dir: &Path, archives: &[String]) -> Result<()> {
-    let Ok(sums) = fs::read_to_string(download_dir.join(SUMS_FILE)) else {
-        warn!("This release has no {SUMS_FILE}, so the download cannot be verified.");
-        return Ok(());
-    };
-    let mut expected: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    for line in sums.lines().map(str::trim) {
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let mut parts = line.split_whitespace();
-        let (Some(hash), Some(name)) = (parts.next(), parts.next()) else {
-            continue;
-        };
-        let name = Path::new(name.trim_start_matches('*'))
-            .file_name()
-            .map_or_default(|n| n.to_string_lossy().into_owned());
-        expected.insert(name, hash.to_lowercase());
-    }
-    for name in archives {
-        let Some(want) = expected.get(name) else {
-            bail!("{name} is not listed in {SUMS_FILE}, so it cannot be verified");
-        };
-        let actual = sha256_hex(&download_dir.join(name))?;
-        if actual != *want {
-            bail!("checksum mismatch for {name}!\nExpected: {want}\nActual:   {actual}");
-        }
-    }
-    Ok(())
-}
-
-/// Sort the named release assets into multipart pieces and single archives,
-/// each in name order, as full paths inside `download_dir`.
-fn split_archives(download_dir: &Path, names: &[String]) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let mut parts: Vec<PathBuf> = Vec::new();
-    let mut single: Vec<PathBuf> = Vec::new();
-    for name in names {
-        if name.contains(".tar.zst.part") {
-            parts.push(download_dir.join(name));
-        } else if name.ends_with(".tar.zst") {
-            single.push(download_dir.join(name));
-        }
-    }
-    parts.sort();
-    single.sort();
-    (parts, single)
-}
-
-/// Extract a single or multipart server archive into the data directory.
-/// Only the release's own `names` are used, whatever else is in the folder.
-fn extract(download_dir: &Path, data_dir: &Path, names: &[String]) -> Result<()> {
-    let (parts, single) = split_archives(download_dir, names);
-
-    let reader: Box<dyn Read> = if !parts.is_empty() {
-        info!(
-            "Extracting multi-part zstd archive into {}...",
-            data_dir.display()
-        );
-        // The parts are one zstd stream cut into pieces: read them back to back.
-        let mut chained: Box<dyn Read> = Box::new(std::io::empty());
-        for part in &parts {
-            chained = Box::new(chained.chain(fs::File::open(part)?));
-        }
-        chained
-    } else if let Some(archive) = single.first() {
-        info!(
-            "Extracting {} into {}...",
-            archive.file_name().unwrap_or_default().to_string_lossy(),
-            data_dir.display()
-        );
-        Box::new(fs::File::open(archive)?)
-    } else {
-        bail!("no .tar.zst archive found in downloaded assets");
-    };
-
-    let decoder = zstd::stream::read::Decoder::new(BufReader::with_capacity(1 << 20, reader))?;
-    let mut archive = tar::Archive::new(decoder);
-    archive.set_overwrite(true);
-    archive.unpack(data_dir).context("extraction failed")?;
-
-    for bin in ["srcds_run", "srcds_linux"] {
-        let path = data_dir.join(bin);
-        if path.is_file() {
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
-        }
-    }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -781,32 +325,7 @@ fn setup_config(s: &Settings, game_dir: &Path, mode: Mode) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU32, Ordering};
-
-    /// A fresh folder under the system temp dir, removed on drop.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        /// Create an empty folder with a unique name.
-        fn new() -> Self {
-            static NEXT: AtomicU32 = AtomicU32::new(0);
-            let dir = std::env::temp_dir().join(format!(
-                "l4d2d-bootstrap-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).unwrap();
-            Self(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        /// Remove the folder and everything in it.
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::setup::test_dir::TempDir;
 
     /// Switching the mode relinks the overlay: the eight-player files appear and
     /// disappear, the rest stays, and the survivor plugin's settings are only
@@ -847,124 +366,6 @@ mod tests {
 
         setup_mods(&settings, &game, Mode::EightPlayers).unwrap();
         assert!(linked("l4dtoolz.so") && linked("sourcemod/plugins/l4dmultislots.smx"));
-    }
-
-    /// Put the files of a finished install into `dir`.
-    fn fake_install(dir: &Path) {
-        fs::create_dir_all(dir.join("left4dead2")).unwrap();
-        fs::write(dir.join("srcds_run"), "#!/bin/sh\n").unwrap();
-        fs::write(
-            dir.join("left4dead2/steam.inf"),
-            "ClientVersion=1\nPatchVersion=2.2.4.3\n",
-        )
-        .unwrap();
-    }
-
-    /// An install counts only when its files are there and no unpacking was
-    /// left unfinished.
-    #[test]
-    fn interrupted_install_is_not_complete() {
-        let tmp = TempDir::new();
-        let dir = &tmp.0;
-        assert_eq!(complete_install(dir), None);
-
-        fake_install(dir);
-        assert_eq!(complete_install(dir).as_deref(), Some("vanilla-2.2.4.3"));
-
-        fs::write(dir.join(".vanilla_version"), "vanilla-9\n").unwrap();
-        assert_eq!(complete_install(dir).as_deref(), Some("vanilla-9"));
-
-        // Killed during unpacking: the marker is still there.
-        fs::write(dir.join(INSTALLING_MARKER), "vanilla-10\n").unwrap();
-        assert_eq!(complete_install(dir), None);
-
-        fs::remove_file(dir.join(INSTALLING_MARKER)).unwrap();
-        assert_eq!(complete_install(dir).as_deref(), Some("vanilla-9"));
-    }
-
-    /// Only the release's own archives are picked, parts in order.
-    #[test]
-    fn extraction_is_limited_to_the_named_assets() {
-        let dir = Path::new("/dl");
-        let names: Vec<String> = ["b.tar.zst.part01", "b.tar.zst.part00", "sha256sums.txt"]
-            .map(String::from)
-            .to_vec();
-        let (parts, single) = split_archives(dir, &names);
-        assert_eq!(
-            parts,
-            [dir.join("b.tar.zst.part00"), dir.join("b.tar.zst.part01")]
-        );
-        assert_eq!(single.len(), 0);
-
-        let (parts, single) = split_archives(dir, &["new.tar.zst".to_string()]);
-        assert_eq!(parts.len(), 0);
-        assert_eq!(single, [dir.join("new.tar.zst")]);
-    }
-
-    /// Extraction ignores an old archive left in the folder.
-    #[test]
-    fn extract_uses_the_named_archive_only() {
-        let tmp = TempDir::new();
-        let (dl, out) = (tmp.0.join("dl"), tmp.0.join("out"));
-        fs::create_dir_all(&dl).unwrap();
-        fs::create_dir_all(&out).unwrap();
-        let pack = |name: &str, file: &str| {
-            let mut tar = tar::Builder::new(Vec::new());
-            let body = b"x";
-            let mut header = tar::Header::new_gnu();
-            header.set_size(1);
-            header.set_mode(0o644);
-            header.set_cksum();
-            tar.append_data(&mut header, file, &body[..]).unwrap();
-            let bytes = zstd::encode_all(&tar.into_inner().unwrap()[..], 1).unwrap();
-            fs::write(dl.join(name), bytes).unwrap();
-        };
-        pack("a-old.tar.zst", "old.txt");
-        pack("z-new.tar.zst", "new.txt");
-        extract(&dl, &out, &["z-new.tar.zst".to_string()]).unwrap();
-        assert!(out.join("new.txt").is_file());
-        assert!(!out.join("old.txt").exists());
-    }
-
-    /// Hash of the text "abc", a well-known test value.
-    const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-
-    /// A download that is listed and matches passes; anything else fails.
-    #[test]
-    fn checksums_must_list_and_match_every_archive() {
-        let tmp = TempDir::new();
-        let dir = &tmp.0;
-        let archives = vec!["x.tar.zst".to_string()];
-        fs::write(dir.join("x.tar.zst"), "abc").unwrap();
-
-        // No checksum list at all: installed unchecked, as before.
-        assert!(verify_checksums(dir, &archives).is_ok());
-
-        fs::write(dir.join(SUMS_FILE), format!("{ABC_SHA256}  x.tar.zst\n")).unwrap();
-        assert!(verify_checksums(dir, &archives).is_ok());
-
-        // Binary-mode marker and upper case are accepted.
-        let upper = ABC_SHA256.to_uppercase();
-        fs::write(dir.join(SUMS_FILE), format!("{upper} *x.tar.zst\n")).unwrap();
-        assert!(verify_checksums(dir, &archives).is_ok());
-
-        // Wrong hash.
-        fs::write(
-            dir.join(SUMS_FILE),
-            format!("{}  x.tar.zst\n", "0".repeat(64)),
-        )
-        .unwrap();
-        let err = verify_checksums(dir, &archives).unwrap_err().to_string();
-        assert!(err.contains("checksum mismatch"));
-
-        // Present but not listed.
-        fs::write(
-            dir.join(SUMS_FILE),
-            format!("{ABC_SHA256}  other.tar.zst\n"),
-        )
-        .unwrap();
-        let err = verify_checksums(dir, &archives).unwrap_err().to_string();
-        assert!(err.contains("not listed"));
     }
 
     /// `server.cfg` is written readable by its owner only, new or old.

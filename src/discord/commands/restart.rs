@@ -5,13 +5,12 @@ use std::time::Duration;
 
 use anyhow::Result;
 use poise::CreateReply;
-use tokio::sync::oneshot;
 use tokio::time::timeout;
 
 use super::screen::{busy, done_screen};
 use crate::discord::Context;
 use crate::server::a2s;
-use crate::state::{AppState, Control, Phase};
+use crate::state::{AppState, Phase};
 
 /// A refusal or failure under `title`, as an embed like the other commands'.
 pub(super) fn refused(title: &str, text: impl AsRef<str>) -> CreateReply {
@@ -93,7 +92,7 @@ pub(super) async fn restart_and_report(
             },
         ))
         .await?;
-    if !stop_for_restart(shared).await? {
+    if !shared.request_restart().await? {
         reply
             .edit(
                 ctx,
@@ -120,25 +119,6 @@ pub(super) async fn restart_and_report(
 /// What a second restart request is told while one is under way.
 pub(super) const ALREADY_RESTARTING: &str = "A restart is already in progress.";
 
-/// Ask the supervisor to restart the server and wait for the old process to
-/// stop. `false` means it did not stop within 60 seconds, or the supervisor
-/// dropped the request without confirming the stop.
-///
-/// # Errors
-/// Returns an error if the supervisor's control channel is closed.
-pub(super) async fn stop_for_restart(app_state: &AppState) -> Result<bool> {
-    let (done, stopped) = oneshot::channel();
-    app_state.control.send(Control::Restart { done }).await?;
-    Ok(confirmed(&timeout(Duration::from_secs(60), stopped).await))
-}
-
-/// Whether the supervisor confirmed the stop: a dropped sender or a timeout is not.
-const fn confirmed(
-    waited: &Result<Result<(), oneshot::error::RecvError>, tokio::time::error::Elapsed>,
-) -> bool {
-    matches!(waited, Ok(Ok(())))
-}
-
 /// Wait up to 3 minutes for the server to answer queries: its answer, or `None`.
 async fn wait_for_answer(app_state: &AppState) -> Option<a2s::Info> {
     let mut info_rx = app_state.info.subscribe();
@@ -157,7 +137,7 @@ pub(super) async fn wake(app_state: &AppState) -> Result<(), String> {
     let Some(_restart) = app_state.try_begin_restart() else {
         return Err(ALREADY_RESTARTING.to_string());
     };
-    match stop_for_restart(app_state).await {
+    match app_state.request_restart().await {
         Ok(true) => {}
         Ok(false) => {
             return Err("the server did not start waking up. Check the container log".into());
@@ -199,23 +179,7 @@ pub(super) async fn wait_until_back(app_state: &AppState) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Only a real confirmation counts as stopped.
-    #[tokio::test]
-    async fn a_dropped_confirmation_is_not_a_stop() {
-        let (done, stopped) = oneshot::channel();
-        done.send(()).unwrap();
-        assert!(confirmed(&timeout(Duration::from_secs(1), stopped).await));
-
-        let (done, stopped) = oneshot::channel::<()>();
-        drop(done);
-        assert!(!confirmed(&timeout(Duration::from_secs(1), stopped).await));
-
-        let (_done, stopped) = oneshot::channel::<()>();
-        assert!(!confirmed(
-            &timeout(Duration::from_millis(10), stopped).await
-        ));
-    }
+    use crate::state::Control;
 
     /// An app state with default settings and the sending end of a control
     /// channel whose receiving end the test plays the supervisor on.
