@@ -8,13 +8,22 @@ use poise::CreateReply;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
+use super::screen::{busy, done_screen};
 use crate::discord::Context;
 use crate::server::a2s;
 use crate::state::{AppState, Control, Phase};
 
-/// A plain text reply.
-fn say(text: impl Into<String>) -> CreateReply {
-    CreateReply::default().content(text)
+/// Title of every `/restart` message.
+const TITLE: &str = "Restart server";
+
+/// A refusal or failure, as an embed like the other commands'.
+fn refused(text: impl AsRef<str>) -> CreateReply {
+    done_screen(TITLE, text.as_ref(), false).reply()
+}
+
+/// A progress message.
+fn progress(text: &str) -> CreateReply {
+    busy(TITLE, text).reply()
 }
 
 /// Restart the game server (asks for force if players are connected)
@@ -26,12 +35,12 @@ pub(super) async fn restart(
     let shared = ctx.data().app_state.clone();
     // Taken before anything is awaited, so two requests cannot both pass.
     let Some(_restart) = shared.try_begin_restart() else {
-        ctx.send(say(ALREADY_RESTARTING)).await?;
+        ctx.send(refused(ALREADY_RESTARTING)).await?;
         return Ok(());
     };
     let phase = shared.phase.borrow().clone();
     if !phase.accepts_restart() {
-        ctx.send(say(format!(
+        ctx.send(refused(format!(
             "Can't restart right now: the server is {}.",
             phase.label().to_lowercase()
         )))
@@ -42,14 +51,14 @@ pub(super) async fn restart(
         match shared.players_online() {
             Some(0) => {}
             Some(humans) => {
-                ctx.send(say(format!(
+                ctx.send(refused(format!(
                     "{humans} player(s) are connected. Run `/restart force:True` to restart anyway."
                 )))
                 .await?;
                 return Ok(());
             }
             None => {
-                ctx.send(say(
+                ctx.send(refused(
                     "The number of players is unknown right now (the server is not answering queries), so someone may be connected. Run `/restart force:True` to restart anyway.",
                 ))
                 .await?;
@@ -61,7 +70,7 @@ pub(super) async fn restart(
     // An asleep server has nothing to stop: this request just starts it.
     let waking = phase == Phase::Sleeping;
     let reply = ctx
-        .send(say(if waking {
+        .send(progress(if waking {
             "Waking the server..."
         } else {
             "Stopping the server..."
@@ -71,23 +80,19 @@ pub(super) async fn restart(
         reply
             .edit(
                 ctx,
-                CreateReply::default()
-                    .content("The server did not stop within 60s. Check the container log."),
+                refused("The server did not stop within 60s. Check the container log."),
             )
             .await?;
         return Ok(());
     }
     if !waking {
         reply
-            .edit(
-                ctx,
-                CreateReply::default().content("Server stopped; starting it again..."),
-            )
+            .edit(ctx, progress("Server stopped; starting it again..."))
             .await?;
     }
-    let text = wait_until_back(&shared).await;
+    let (text, ok) = wait_until_back_result(&shared).await;
     reply
-        .edit(ctx, CreateReply::default().content(text))
+        .edit(ctx, done_screen(TITLE, &text, ok).reply())
         .await?;
     Ok(())
 }
@@ -145,20 +150,29 @@ pub(super) async fn wake(app_state: &AppState) -> Result<(), String> {
 }
 
 /// Wait up to 3 minutes for the restarted server to answer queries; the
-/// result is a sentence for the user.
-pub(super) async fn wait_until_back(app_state: &AppState) -> String {
+/// result is a sentence for the user, and whether the server did answer.
+async fn wait_until_back_result(app_state: &AppState) -> (String, bool) {
     match wait_for_answer(app_state).await {
-        Some(i) => format!(
-            "Back up on {} ({}/{} players).",
-            app_state.catalog().label(&i.map),
-            i.players,
-            i.max_players
+        Some(i) => (
+            format!(
+                "Back up on {} ({}/{} players).",
+                app_state.catalog().label(&i.map),
+                i.players,
+                i.max_players
+            ),
+            true,
         ),
-        None => {
+        None => (
             "Restarted, but the server is not answering queries yet. Check `/status` in a minute."
-                .into()
-        }
+                .into(),
+            false,
+        ),
     }
+}
+
+/// [`wait_until_back_result`] without the flag.
+pub(super) async fn wait_until_back(app_state: &AppState) -> String {
+    wait_until_back_result(app_state).await.0
 }
 
 /// Tests for the restart steps.
