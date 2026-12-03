@@ -12,10 +12,9 @@ use crate::discord::Context;
 use crate::server::a2s;
 use crate::state::{AppState, Control, Phase};
 
-/// Reply that only the admin who ran the command can see: server and player
-/// names stay out of the channel.
-fn private(text: impl Into<String>) -> CreateReply {
-    CreateReply::default().content(text).ephemeral(true)
+/// A plain text reply.
+fn say(text: impl Into<String>) -> CreateReply {
+    CreateReply::default().content(text)
 }
 
 /// Restart the game server (asks for force if players are connected)
@@ -27,12 +26,12 @@ pub(super) async fn restart(
     let shared = ctx.data().app_state.clone();
     // Taken before anything is awaited, so two requests cannot both pass.
     let Some(_restart) = shared.try_begin_restart() else {
-        ctx.send(private(ALREADY_RESTARTING)).await?;
+        ctx.send(say(ALREADY_RESTARTING)).await?;
         return Ok(());
     };
     let phase = shared.phase.borrow().clone();
     if !phase.accepts_restart() {
-        ctx.send(private(format!(
+        ctx.send(say(format!(
             "Can't restart right now: the server is {}.",
             phase.label().to_lowercase()
         )))
@@ -43,14 +42,14 @@ pub(super) async fn restart(
         match shared.players_online() {
             Some(0) => {}
             Some(humans) => {
-                ctx.send(private(format!(
+                ctx.send(say(format!(
                     "{humans} player(s) are connected. Run `/restart force:True` to restart anyway."
                 )))
                 .await?;
                 return Ok(());
             }
             None => {
-                ctx.send(private(
+                ctx.send(say(
                     "The number of players is unknown right now (the server is not answering queries), so someone may be connected. Run `/restart force:True` to restart anyway.",
                 ))
                 .await?;
@@ -62,7 +61,7 @@ pub(super) async fn restart(
     // An asleep server has nothing to stop: this request just starts it.
     let waking = phase == Phase::Sleeping;
     let reply = ctx
-        .send(private(if waking {
+        .send(say(if waking {
             "Waking the server..."
         } else {
             "Stopping the server..."

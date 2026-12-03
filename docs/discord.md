@@ -10,7 +10,7 @@ There are two ways to reach the bot, and both can be on at once:
 | | In a Discord server | In a DM with the bot |
 |---|---|---|
 | How it gets there | Invited to the server ("guild install") | Added to the admin's own account ("user install"); no shared server needed |
-| Who sees replies | Only the admin (every reply is private) | Only the admin |
+| Who sees replies | Everyone who can see the channel | Only the admin (it is a private chat) |
 | Bot's status line (map, players) | Visible in the member list | Not visible (see [Where you can see it](#where-you-can-see-it)); use `/status` |
 
 ## Setup
@@ -108,10 +108,12 @@ Public Bot back on: the allowed-users list still protects the commands.
 
 - Anyone not on the allowed list gets a private "You are not allowed" reply,
   and the refusal is logged with their name and ID.
-- Every reply is private, even in a server channel, because replies show the
-  server's name, the map and the players' names.
-- `/change-map` and `/delete-map` answer with one message you click through. Only
-  the person who ran the command can use it. It closes after 5 minutes without a
+- Replies are public: everyone who can see the channel sees them, including
+  `/status` with the server's name, the map and the players' names. Only the
+  "You are not allowed" refusal and error messages stay private. To keep it
+  between you and the bot, run the commands in a DM or a private channel.
+- `/change-map` and `/delete-map` answer with one message you click through. Everyone
+  can see it, but only the person who ran the command can use it. It closes after 5 minutes without a
   click, or 14 minutes in total (Discord stops allowing edits after 15). A
   closed message keeps a read-only snapshot without buttons; run the command
   again for a fresh one.

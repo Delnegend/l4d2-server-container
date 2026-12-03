@@ -8,7 +8,7 @@
 //! | `/change-map` | `change_map.rs` |
 //! | `/delete-map` | `delete_map.rs` |
 //!
-//! `/change-map` and `/delete-map` are one private message the admin clicks
+//! `/change-map` and `/delete-map` are one message the admin clicks
 //! through; `session.rs` is the engine they share and pages campaigns 25 at a
 //! time, the most a Discord dropdown holds. Shared by the map commands:
 //! `loaded.rs` (the installed maps plus the readable names and the server's

@@ -34,11 +34,6 @@ impl Screen {
         self.reply()
             .to_slash_initial_response_edit(serenity::EditInteractionResponse::new())
     }
-
-    /// For the first message, which is private to the admin who ran the command.
-    pub(super) fn first(self) -> CreateReply {
-        self.reply().ephemeral(true)
-    }
 }
 
 /// Rendered embed, components, and optional footer.

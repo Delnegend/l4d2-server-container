@@ -1,4 +1,4 @@
-//! The engine behind `/change-map` and `/delete-map`: one private message the
+//! The engine behind `/change-map` and `/delete-map`: one message the
 //! admin clicks through, with a dropdown and buttons.
 //!
 //! The collector that catches clicks is registered once, before the first
@@ -220,7 +220,7 @@ pub(super) fn render(
     Screen { embed, rows }
 }
 
-/// Open a private message for `command`, load the maps, and run it until the
+/// Open a message for `command`, load the maps, and run it until the
 /// admin finishes, or it goes idle or runs out of time.
 pub(super) async fn run_session(
     ctx: Context<'_>,
@@ -232,9 +232,9 @@ pub(super) async fn run_session(
     // command, not from when the maps finished loading.
     let started = Instant::now();
     // The first reply may take a while (VPK scan, Steam titles).
-    ctx.defer_ephemeral().await?;
+    ctx.defer().await?;
     let id = ctx.id().to_string();
-    let reply = ctx.send(busy(title, "Loading...").first()).await?;
+    let reply = ctx.send(busy(title, "Loading...").reply()).await?;
     let fetcher = Fetcher::new()?;
     let loaded = load(ctx, &fetcher).await?;
     let mut session = Session {

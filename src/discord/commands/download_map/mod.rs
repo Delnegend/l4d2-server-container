@@ -140,13 +140,13 @@ pub(super) async fn download_map(ctx: Context<'_>) -> Result<()> {
         // Closed without submitting.
         return Ok(());
     };
-    // Answer the submission with a private "thinking" message, which closes the
-    // form and which the progress and the result are then edited into.
+    // Answer the submission with a "thinking" message, which closes the form and
+    // which the progress and the result are then edited into.
     submitted
         .create_response(
             ctx,
             serenity::CreateInteractionResponse::Defer(
-                serenity::CreateInteractionResponseMessage::new().ephemeral(true),
+                serenity::CreateInteractionResponseMessage::new(),
             ),
         )
         .await?;

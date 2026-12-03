@@ -86,7 +86,7 @@ fn players_field(players: &[a2s::Player]) -> Option<String> {
 #[poise::command(slash_command)]
 pub(super) async fn status(ctx: Context<'_>) -> Result<()> {
     // Private to the admin: the server and player names are not for the channel.
-    ctx.defer_ephemeral().await?;
+    ctx.defer().await?;
     let shared = &ctx.data().app_state;
     let s = &shared.settings;
     let phase = shared.phase.borrow().clone();
@@ -137,8 +137,7 @@ pub(super) async fn status(ctx: Context<'_>) -> Result<()> {
     if let Some(list) = players.as_deref().and_then(players_field) {
         embed = embed.field("Connected", list, false);
     }
-    ctx.send(CreateReply::default().embed(embed).ephemeral(true))
-        .await?;
+    ctx.send(CreateReply::default().embed(embed)).await?;
     Ok(())
 }
 
