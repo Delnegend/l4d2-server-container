@@ -55,6 +55,7 @@ RUN dpkg --add-architecture i386 && \
         lib32stdc++6 \
         libc6:i386 \
         libcurl4-gnutls-dev:i386 \
+        libssl3t64 \
         locales \
     && rm -rf /var/lib/apt/lists/*
 
@@ -71,6 +72,11 @@ EXPOSE 27015/tcp 27015/udp 26901/udp
 # daemon - builds l4d2d, the container's init process
 # ===========================================================================
 FROM ${RUST_IMAGE} AS daemon
+
+# OpenSSL for the Discord connection (see Cargo.toml).
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends pkg-config libssl-dev && \
+    rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./

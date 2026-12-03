@@ -10,6 +10,7 @@ Run `just check` while you work and `just verify` before you commit. The contain
 | Podman 3+ or Docker 20.10+ | Both understand zstd-compressed layers. Podman is the default; `CONTAINER_ENGINE=docker` switches. |
 | `just` | The task runner. |
 | `python3` | Used by `just version` and `just sizes`. |
+| `pkg-config` and the OpenSSL development files (`libssl-dev` on Debian, `openssl-devel` on Fedora) | The Discord connection uses OpenSSL, so `cargo build` needs its headers. The image build installs them itself. |
 
 ## Commands
 

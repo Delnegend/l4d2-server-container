@@ -12,8 +12,11 @@ anyhow = "1.0.105"
 dpi-proxy = { git = "https://github.com/Delnegend/dpi-proxy", rev = "58042a253431276c1d47faf39cf91bd8a5674814", default-features = false }
 futures-util = "0.3.34"
 nix = { version = "0.32.0", features = ["signal", "process"] }
-poise = "0.7.1"
-# Same reqwest line serenity 0.12 already pulls in, so there is one HTTP stack.
+poise = { version = "0.7.1", default-features = false, features = ["cache", "chrono", "handle_panics"] }
+# OpenSSL for the Discord connection: serenity 0.12 is stuck on an old rustls
+# (0.22) with open advisories, and its next release is not out. Revisit then.
+serenity = { version = "0.12.5", default-features = false, features = ["native_tls_backend"] }
+# Our own downloads use rustls; serenity's connection to Discord uses OpenSSL.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
