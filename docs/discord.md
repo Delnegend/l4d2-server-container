@@ -88,7 +88,7 @@ Public Bot back on: the allowed-users list still protects the commands.
 
 | Command | Does |
 |---|---|
-| `/status` | Shows state, uptime, mode, map, player count, how much of the maps storage limit (`MAPS_MAX_TOTAL_MB`) is used, and the connected players (name, score, time on server). Lists at most 20 players, then "and N more". |
+| `/status` | Shows state, uptime, mode, map, player count, how much of the maps storage limit (`MAPS_MAX_TOTAL_MB`) is used, the backend version (`l4d2d`) and the game server version, and the connected players (name, score, time on server). Lists at most 20 players, then "and N more". |
 | `/restart` | Stops the server cleanly and starts it again, then reports the map once it answers (waits up to 60 s for the stop and 3 minutes for the restart). It is also how you wake a server that went to sleep. See the rules below. |
 | `/mode` | Switches the server between 4 players (the default) and 8 players, and restarts it. 4 players keeps the Steam lobby, so the in-game Invite Friends button works. The choice is remembered. See [`/mode`](#mode). |
 | `/download-map` | Opens a form: paste Steam Workshop links or direct links. Installs them, then restarts the server if nobody is playing. See [`/download-map`](#download-map). |

@@ -31,6 +31,19 @@ fn storage_line(used: u64, limit: u64) -> String {
     format!("{} of {} ({percent}%)", human_size(used), human_size(limit))
 }
 
+/// A game build for people: the release tag `vanilla-2.2.4.3` as `2.2.4.3`, and
+/// `vanilla-2.2.4.3-26770943` as `2.2.4.3 (build 26770943)`. Empty is unknown.
+fn game_version_label(tag: &str) -> String {
+    let version = tag.strip_prefix("vanilla-").unwrap_or(tag);
+    if version.is_empty() {
+        return "unknown".into();
+    }
+    match version.split_once('-') {
+        Some((number, build)) => format!("{number} (build {build})"),
+        None => version.to_string(),
+    }
+}
+
 /// Most characters Discord allows in one embed field.
 const FIELD_MAX: usize = 1024;
 /// The player list stays under this, leaving room below the field limit.
@@ -145,11 +158,23 @@ pub(super) async fn status(ctx: Context<'_>) -> Result<()> {
         }
         None => {}
     }
-    embed = embed.field(
-        "Maps storage",
-        storage_line(installed_bytes(&s.addons_dir()), s.maps_limit_bytes),
-        true,
-    );
+    let version = shared.game_version();
+    embed = embed
+        .field(
+            "Maps storage",
+            storage_line(installed_bytes(&s.addons_dir()), s.maps_limit_bytes),
+            true,
+        )
+        .field(
+            "Backend version",
+            format!("v{}", env!("CARGO_PKG_VERSION")),
+            true,
+        )
+        .field(
+            "Game server version",
+            game_version_label(&version.installed),
+            true,
+        );
     if let Some(list) = players.as_deref().and_then(players_field) {
         embed = embed.field("Connected", list, false);
     }
@@ -219,6 +244,17 @@ mod tests {
         let field = players_field(&crowd).unwrap();
         assert!(field.contains("and 5 more"), "{field}");
         assert!(field.len() <= 1000);
+    }
+
+    /// Release tags read as a version, with the build when there is one.
+    #[test]
+    fn game_versions_read_plainly() {
+        assert_eq!(game_version_label("vanilla-2.2.4.3"), "2.2.4.3");
+        assert_eq!(
+            game_version_label("vanilla-2.2.4.3-26770943"),
+            "2.2.4.3 (build 26770943)"
+        );
+        assert_eq!(game_version_label(""), "unknown");
     }
 
     /// Durations use the appropriate units.

@@ -104,6 +104,14 @@ impl Drop for RestartGuard<'_> {
     }
 }
 
+/// Which game build is installed.
+#[derive(Clone, Debug, Default)]
+pub struct GameVersion {
+    /// The installed release tag, such as `vanilla-2.2.4.3-26770943`; empty
+    /// when it cannot be told.
+    pub installed: String,
+}
+
 /// Configuration and live state shared by daemon tasks.
 pub struct AppState {
     /// Validated daemon settings.
@@ -130,6 +138,8 @@ pub struct AppState {
     pub steam_titles: Mutex<SteamTitles>,
     /// The player mode the next engine start uses. `/mode` changes it.
     mode: Mutex<Mode>,
+    /// The installed game build.
+    game_version: Mutex<GameVersion>,
 }
 
 impl AppState {
@@ -149,6 +159,7 @@ impl AppState {
             restart_busy: AtomicBool::new(false),
             steam_titles: Mutex::new(SteamTitles::default()),
             mode: Mutex::new(mode),
+            game_version: Mutex::new(GameVersion::default()),
         }
     }
 
@@ -166,6 +177,22 @@ impl AppState {
             .mode
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = mode;
+    }
+
+    /// The installed game build.
+    pub fn game_version(&self) -> GameVersion {
+        self.game_version
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Record the installed game build.
+    pub fn set_installed_version(&self, tag: String) {
+        *self
+            .game_version
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = GameVersion { installed: tag };
     }
 
     /// Publish a new lifecycle phase.
@@ -387,6 +414,15 @@ mod tests {
         assert!(!confirmed(
             &timeout(Duration::from_millis(10), stopped).await
         ));
+    }
+
+    /// The installed build starts unknown and is remembered once set.
+    #[test]
+    fn the_game_version_is_remembered() {
+        let app = state();
+        assert_eq!(app.game_version().installed, "");
+        app.set_installed_version("vanilla-1".into());
+        assert_eq!(app.game_version().installed, "vanilla-1");
     }
 
     /// Only one restart at a time, and the claim comes back when it is dropped.

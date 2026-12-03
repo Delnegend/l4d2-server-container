@@ -43,6 +43,7 @@ pub async fn run(app_state: &AppState) -> Result<(), String> {
         env!("CARGO_PKG_VERSION")
     );
     vanilla::ensure_server_files(app_state).await?;
+    app_state.set_installed_version(vanilla::installed_tag(&app_state.settings.data_dir));
     prepare(app_state)
 }
 
