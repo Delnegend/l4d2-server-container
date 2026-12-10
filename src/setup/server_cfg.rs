@@ -1,7 +1,10 @@
 //! The game's own configuration, written at every start: `server.cfg` from the
 //! settings, and the first-run `l4dmultislots.cfg` for the survivor plugin.
 
-use crate::config::{Mode, Settings};
+use std::path::Path;
+
+use crate::config::{Mode, Settings, command_sets_cvar_on};
+use crate::log::fail;
 
 /// Settings of the `l4dmultislots` plugin, written to
 /// `cfg/sourcemod/l4dmultislots.cfg` on the first start only. Without it the
@@ -72,8 +75,9 @@ net_splitpacket_maxrate 50000
 sv_consistency 0
 sv_pure 0
 
-// Voice
-sv_voiceenable 1
+// Voice is off on purpose (Source 1 voice codec hardening) and cannot be
+// turned back on in EXTRA_ARGS or server_custom.cfg.
+sv_voiceenable 0
 sv_alltalk 0
 
 // Logging
@@ -89,6 +93,84 @@ sv_log_onefile 0
         exclusive = s.steam_group_exclusive,
         extra = extra,
     )
+}
+
+/// Split one Source `.cfg` line into commands: `//` outside double quotes
+/// starts a comment, `;` outside double quotes ends a command, and double
+/// quotes group a token.
+fn cfg_line_commands(line: &str) -> Vec<Vec<String>> {
+    let mut commands: Vec<Vec<String>> = Vec::new();
+    let mut command: Vec<String> = Vec::new();
+    let mut token = String::new();
+    let mut in_token = false;
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if !in_quotes && ch == '/' && chars.peek() == Some(&'/') {
+            break;
+        }
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            in_token = true;
+            continue;
+        }
+        if !in_quotes && ch == ';' {
+            if in_token {
+                command.push(std::mem::take(&mut token));
+                in_token = false;
+            }
+            if !command.is_empty() {
+                commands.push(std::mem::take(&mut command));
+            }
+            continue;
+        }
+        if !in_quotes && ch.is_whitespace() {
+            if in_token {
+                command.push(std::mem::take(&mut token));
+                in_token = false;
+            }
+            continue;
+        }
+        token.push(ch);
+        in_token = true;
+    }
+    if in_token {
+        command.push(token);
+    }
+    if !command.is_empty() {
+        commands.push(command);
+    }
+    commands
+}
+
+/// Refuse a `server_custom.cfg` that tries to turn in-game voice back on.
+///
+/// # Errors
+/// Returns a ready-to-print message naming `path` when an active command sets
+/// `sv_voiceenable` to a non-zero value.
+pub(super) fn check_custom_cfg(path: &Path, content: &str) -> Result<(), String> {
+    let enables_voice = content.lines().any(|line| {
+        cfg_line_commands(line)
+            .iter()
+            .any(|cmd| command_sets_cvar_on(cmd, "sv_voiceenable"))
+    });
+    if enables_voice {
+        return Err(fail(&[
+            format!(
+                "{} enables in-game voice (sv_voiceenable), which this image refuses to run with.",
+                path.display()
+            ),
+            String::new(),
+            "In-game voice is disabled on purpose to avoid the Source 1 voice".into(),
+            "codec attack surface and cannot be turned back on.".into(),
+            String::new(),
+            format!(
+                "Remove sv_voiceenable from {} and restart the container.",
+                path.display()
+            ),
+        ]));
+    }
+    Ok(())
 }
 
 /// Tests for the generated configuration.
@@ -140,7 +222,7 @@ mod tests {
                 "net_splitpacket_maxrate 50000",
                 "sv_consistency 0",
                 "sv_pure 0",
-                "sv_voiceenable 1",
+                "sv_voiceenable 0",
                 "sv_alltalk 0",
                 "log on",
                 "sv_logecho 1",
@@ -199,5 +281,47 @@ mod tests {
                 "l4d_multislots_spawn_survivors_roundstart \"1\"",
             ]
         );
+    }
+
+    /// `server_custom.cfg` cannot turn `sv_voiceenable` back on, while
+    /// comments, zero values and unrelated quoted text stay allowed.
+    #[test]
+    fn custom_cfg_cannot_enable_voice() {
+        let path = Path::new("/data/left4dead2/cfg/server_custom.cfg");
+        for bad in [
+            "sv_voiceenable 1",
+            "sv_voiceenable \"1\"",
+            "\"sv_voiceenable\" \"1\"",
+            "SV_VOICEENABLE 1",
+            "sv_voiceenable 2",
+            "sv_voiceenable -1",
+            "sv_voiceenable 1.0",
+            "sm_cvar sv_voiceenable 1",
+            "sm_cvar \"sv_voiceenable\" \"1\"",
+            "sv_maxplayers 12; sv_voiceenable 1",
+            "sv_maxplayers 12;sv_voiceenable 1",
+            "hostname \"http://example.com\"; sv_voiceenable 1",
+            "sv_voiceenable 1 // re-enable voice",
+            "sv_voiceenable 1//no space",
+        ] {
+            let err = check_custom_cfg(path, bad).unwrap_err();
+            assert!(
+                err.contains("server_custom.cfg") && err.contains("sv_voiceenable"),
+                "{bad}: {err}"
+            );
+        }
+        for ok in [
+            "",
+            "// sv_voiceenable 1",
+            "   // sv_voiceenable 1",
+            "sv_voiceenable 0",
+            "sv_voiceenable \"0\"",
+            "sv_voiceenable 0.0",
+            "sv_voiceenable",
+            "hostname \"sv_voiceenable 1\"",
+            "sv_maxplayers 12 // keep sv_voiceenable 1 commented",
+        ] {
+            assert!(check_custom_cfg(path, ok).is_ok(), "{ok} was refused");
+        }
     }
 }

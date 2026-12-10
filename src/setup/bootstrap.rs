@@ -280,7 +280,9 @@ fn setup_config(s: &Settings, game_dir: &Path, mode: Mode) -> Result<(), String>
              //\n\
              // Note: L4D2 has no `sv_hibernate_when_empty` cvar (the engine reports\n\
              // \"Unknown command\"). L4D2 hibernates automatically when empty and still\n\
-             // answers A2S queries, so nothing is needed to stay listed.\n",
+             // answers A2S queries, so nothing is needed to stay listed.\n\
+             //\n\
+             // In-game voice (`sv_voiceenable`) stays off and cannot be enabled here.\n",
         )
         .map_err(config_error)?;
     }
@@ -292,6 +294,7 @@ fn setup_config(s: &Settings, game_dir: &Path, mode: Mode) -> Result<(), String>
             custom_cfg.display()
         );
         let content = fs::read_to_string(&custom_cfg).map_err(config_error)?;
+        server_cfg::check_custom_cfg(&custom_cfg, &content)?;
         let _ = write!(
             rendered,
             "\n\n// ---------------------------------------------------------------------\n\
@@ -387,5 +390,26 @@ mod tests {
             0o600
         );
         assert_eq!(fs::read(&path).unwrap(), b"new");
+    }
+
+    /// `setup_config` refuses to start if `server_custom.cfg` tries to turn
+    /// in-game voice back on, and writes `server.cfg` cleanly otherwise.
+    #[test]
+    fn setup_config_refuses_voice_override() {
+        let dir = TempDir::new();
+        let game = dir.0.join("left4dead2");
+        let cfg_dir = game.join("cfg");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        let settings = Settings::from_lookup(&|_| None).unwrap();
+
+        fs::write(cfg_dir.join("server_custom.cfg"), "sv_voiceenable 1\n").unwrap();
+        let err = setup_config(&settings, &game, Mode::FourPlayers).unwrap_err();
+        assert!(err.contains("sv_voiceenable"));
+        assert!(!cfg_dir.join("server.cfg").exists());
+
+        fs::write(cfg_dir.join("server_custom.cfg"), "// sv_voiceenable 1\n").unwrap();
+        setup_config(&settings, &game, Mode::FourPlayers).unwrap();
+        let written = fs::read_to_string(cfg_dir.join("server.cfg")).unwrap();
+        assert!(written.contains("sv_voiceenable 0"));
     }
 }

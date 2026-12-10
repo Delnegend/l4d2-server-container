@@ -74,15 +74,17 @@ EOF
 
 ## Rejected flags
 
-Rather than start an invisible server, `l4d2d` refuses to launch (exit code
-`1`, with a `CONFIGURATION ERROR - refusing to start` banner in the log) when
-`EXTRA_ARGS` contains any of these. Quoting does not get around it.
+Rather than start an invisible server or one with in-game voice enabled,
+`l4d2d` refuses to launch (exit code `1`, with a
+`CONFIGURATION ERROR - refusing to start` banner in the log) when `EXTRA_ARGS`
+contains any of these. Quoting does not get around it.
 
 | Flag | Why it is refused |
 |---|---|
 | `-nomaster` | Stops the server registering with the Steam master server, so it can never be discovered. |
 | `-lan` | LAN mode disables the master server heartbeat and Steam authentication. |
 | `sv_lan 1` / `+sv_lan 1` | Same as above: local network only. Any non-zero value is refused. |
+| `sv_voiceenable 1` / `+sv_voiceenable 1` | In-game voice is disabled on purpose (Source 1 voice codec hardening). Any non-zero value is refused in `EXTRA_ARGS` and in `server_custom.cfg`. |
 
 An `EXTRA_ARGS` value with unbalanced quotes is refused too, and passwords after
 `+rcon_password`, `+sv_password` and `+password` are shown as `***` in the log.

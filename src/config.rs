@@ -242,18 +242,48 @@ fn reject_flag(tokens: &[String], shown: &str, flag: &str, reasons: &[&str]) -> 
     Ok(())
 }
 
-/// Whether the arguments switch `sv_lan` on (`+sv_lan 1`, or any non-zero value).
-fn sets_sv_lan(tokens: &[String]) -> bool {
+/// Whether `value` switches a numeric Source cvar on (any non-zero number).
+fn cvar_value_is_on(value: &str) -> bool {
+    value
+        .trim()
+        .trim_matches(['\'', '"'])
+        .parse::<f64>()
+        .is_ok_and(|n| n != 0.0)
+}
+
+/// Whether a single command's tokens switch `cvar` on (`cvar 1`, `+cvar 1`,
+/// `sm_cvar cvar 1`, or any non-zero value).
+pub fn command_sets_cvar_on(tokens: &[impl AsRef<str>], cvar: &str) -> bool {
     tokens.windows(2).any(|pair| {
         matches!(pair, [name, value]
-            if name.trim_start_matches('+') == "sv_lan"
-                && value.trim().parse::<i64>().is_ok_and(|n| n != 0))
+            if name.as_ref().trim_start_matches('+').eq_ignore_ascii_case(cvar)
+                && cvar_value_is_on(value.as_ref()))
     })
 }
 
-/// Refuse `EXTRA_ARGS` that would keep the server out of the public list.
-/// The checks run on the same split into arguments the engine will get, so
-/// quoting (`"-insecure"`) cannot get past them.
+/// Whether `EXTRA_ARGS` tokens switch `cvar` on, including inside
+/// semicolon-separated commands.
+fn extra_args_sets_cvar_on(tokens: &[String], cvar: &str) -> bool {
+    let mut command: Vec<&str> = Vec::new();
+    for token in tokens {
+        for (idx, part) in token.split(';').enumerate() {
+            if idx > 0 {
+                if command_sets_cvar_on(&command, cvar) {
+                    return true;
+                }
+                command.clear();
+            }
+            if !part.is_empty() {
+                command.push(part);
+            }
+        }
+    }
+    command_sets_cvar_on(&command, cvar)
+}
+
+/// Refuse `EXTRA_ARGS` that would keep the server out of the public list or
+/// re-enable in-game voice. The checks run on the same split into arguments the
+/// engine will get, so quoting (`"-nomaster"`) cannot get past them.
 fn check_extra_args(extra_args: &str) -> Result<(), String> {
     let Some(tokens) = shlex::split(extra_args) else {
         return Err(fail(&[
@@ -280,12 +310,24 @@ fn check_extra_args(extra_args: &str) -> Result<(), String> {
             "so the server is only reachable from the local network.",
         ],
     )?;
-    if sets_sv_lan(&tokens) {
+    if extra_args_sets_cvar_on(&tokens, "sv_lan") {
         return Err(fail(&[
             "EXTRA_ARGS sets sv_lan to 1.".to_string(),
             String::new(),
             "LAN mode disables the master server heartbeat and Steam".into(),
             "authentication, so the server will never be listed publicly.".into(),
+            String::new(),
+            format!("Current EXTRA_ARGS: {shown}"),
+            "Remove it from EXTRA_ARGS and restart the container.".into(),
+        ]));
+    }
+    if extra_args_sets_cvar_on(&tokens, "sv_voiceenable") {
+        return Err(fail(&[
+            "EXTRA_ARGS enables in-game voice (sv_voiceenable), which this image refuses to run with."
+                .to_string(),
+            String::new(),
+            "In-game voice is disabled on purpose to avoid the Source 1 voice".into(),
+            "codec attack surface and cannot be turned back on.".into(),
             String::new(),
             format!("Current EXTRA_ARGS: {shown}"),
             "Remove it from EXTRA_ARGS and restart the container.".into(),
@@ -473,6 +515,9 @@ impl Settings {
             START_MAP.to_string(),
             "+maxplayers".to_string(),
             mode.max_players().to_string(),
+            // Keep in-game voice off from engine startup, before server.cfg runs.
+            "+sv_voiceenable".to_string(),
+            "0".to_string(),
         ]);
         cmd.extend(shlex::split(&self.extra_args).unwrap_or_default());
         cmd
@@ -589,6 +634,8 @@ mod tests {
             let command = settings.srcds_command(mode);
             let at = command.iter().position(|a| a == "+maxplayers").unwrap();
             assert_eq!(command[at + 1], cap);
+            let voice = command.iter().position(|a| a == "+sv_voiceenable").unwrap();
+            assert_eq!(command[voice + 1], "0");
             assert_eq!(command.iter().filter(|a| *a == "-insecure").count(), 1);
         }
     }
@@ -619,11 +666,30 @@ mod tests {
             "+sv_lan \"1\"",
             "sv_lan '1'",
             "+sv_lan  2",
+            "+sv_voiceenable 1",
+            "+sv_voiceenable \"1\"",
+            "sv_voiceenable '1'",
+            "+SV_VOICEENABLE 1",
+            "+sv_voiceenable 2",
+            "+sv_voiceenable -1",
+            "+sv_voiceenable 1.0",
+            "+sm_cvar sv_voiceenable 1",
+            "+sv_voiceenable 1; +map c2m1_highway",
+            "+map c2m1_highway;sv_voiceenable 1",
         ] {
             let text = refusal(&[("EXTRA_ARGS", args)]);
             assert!(text.contains("EXTRA_ARGS"), "{args} was accepted");
         }
-        for args in ["", "-insecure", "+sv_lan 0", "+sv_lan", "+map c2m1_highway"] {
+        for args in [
+            "",
+            "-insecure",
+            "+sv_lan 0",
+            "+sv_lan",
+            "+sv_voiceenable 0",
+            "+sv_voiceenable 0.0",
+            "+sv_voiceenable",
+            "+map c2m1_highway",
+        ] {
             assert!(load(&[("EXTRA_ARGS", args)]).is_ok(), "{args} was refused");
         }
         let text = refusal(&[("EXTRA_ARGS", "+sv_password \"hunter2")]);
