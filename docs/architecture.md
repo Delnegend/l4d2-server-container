@@ -91,7 +91,7 @@ Used by the build:
 | `SOURCEMOD_BRANCH` | `1.12` | AlliedModders release branch for **both** MetaMod:Source and SourceMod. |
 | `L4DTOOLZ_VERSION` / `L4DTOOLZ_BUILD` | `2.5.1` / `2155` | Which l4dtoolz release goes into the overlay. |
 | `LEFT4DHOOKS_SHA256` | `1536aac3…` | Checksum for the vendored `assets/left4dhooks.zip`. The build fails if it does not match. |
-| `L4D_PLUGINS_REF` | `b5bb423d…` | Commit of [fbef0102/L4D1_2-Plugins](https://github.com/fbef0102/L4D1_2-Plugins) the plugin sources are fetched from, so a rebuild gets the same bytes. |
+| `L4D_PLUGINS_REF` | `74109793…` | Commit of [fbef0102/L4D1_2-Plugins](https://github.com/fbef0102/L4D1_2-Plugins) the plugin sources are fetched from, so a rebuild gets the same bytes. |
 | `L4D_PLUGINS_REPO` | `https://raw.githubusercontent.com/fbef0102/L4D1_2-Plugins` | Where those sources are fetched from. |
 | `BLOCK_LOGON_RELEASE` / `BLOCK_LOGON_ASSET` | `release-…` / `modified…` | Which [blueblur0730/modified-plugins](https://github.com/blueblur0730/modified-plugins) release the No-Steam-logon bypass comes from, and which SourceMod 1.12 zip is unpacked. |
 
