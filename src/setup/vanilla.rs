@@ -30,11 +30,20 @@ const SUMS_FILE: &str = "sha256sums.txt";
 /// short and the install cannot be trusted.
 const INSTALLING_MARKER: &str = ".installing";
 
+/// Releases requested per page from the GitHub API (the API's maximum).
+const RELEASES_PER_PAGE: usize = 100;
+
+/// Maximum number of release pages walked before giving up.
+const MAX_RELEASE_PAGES: u32 = 10;
+
 /// GitHub release metadata needed to install a server.
 #[derive(Deserialize)]
 pub struct Release {
     /// Release version tag.
     tag_name: String,
+    /// Draft releases are excluded even when queried with a token.
+    #[serde(default)]
+    draft: bool,
     /// Downloadable release assets.
     #[serde(default)]
     assets: Vec<Asset>,
@@ -116,18 +125,40 @@ pub async fn fetch_latest_release(
     s: &Settings,
     client: &reqwest::Client,
 ) -> Result<Option<Release>> {
-    let url = format!("https://api.github.com/repos/{RELEASE_REPO}/releases?per_page=10");
-    let mut req = client
-        .get(&url)
-        .header("Accept", "application/vnd.github+json")
-        .timeout(Duration::from_secs(15));
-    if let Some(token) = &s.github_token {
-        req = req.bearer_auth(token);
+    let url = format!("https://api.github.com/repos/{RELEASE_REPO}/releases");
+    fetch_latest_release_from(&url, s.github_token.as_deref(), client, RELEASES_PER_PAGE).await
+}
+
+/// Walk release pages from `releases_url` until a published `vanilla-*`
+/// release is found or the list ends.
+async fn fetch_latest_release_from(
+    releases_url: &str,
+    token: Option<&str>,
+    client: &reqwest::Client,
+    per_page: usize,
+) -> Result<Option<Release>> {
+    for page in 1..=MAX_RELEASE_PAGES {
+        let url = format!("{releases_url}?per_page={per_page}&page={page}");
+        let mut req = client
+            .get(&url)
+            .header("Accept", "application/vnd.github+json")
+            .timeout(Duration::from_secs(15));
+        if let Some(token) = token {
+            req = req.bearer_auth(token);
+        }
+        let releases: Vec<Release> = req.send().await?.error_for_status()?.json().await?;
+        let count = releases.len();
+        if let Some(found) = releases
+            .into_iter()
+            .find(|r| !r.draft && r.tag_name.starts_with("vanilla-"))
+        {
+            return Ok(Some(found));
+        }
+        if count < per_page {
+            return Ok(None);
+        }
     }
-    let releases: Vec<Release> = req.send().await?.error_for_status()?.json().await?;
-    Ok(releases
-        .into_iter()
-        .find(|r| r.tag_name.starts_with("vanilla-")))
+    Ok(None)
 }
 
 /// Install or update server files, retaining an existing install if offline.
@@ -692,5 +723,39 @@ mod tests {
         .unwrap();
         let err = verify_checksums(dir, &archives).unwrap_err().to_string();
         assert!(err.contains("not listed"));
+    }
+
+    /// Release lookup walks past non-vanilla pages and skips draft releases.
+    #[tokio::test]
+    async fn fetch_latest_release_paginates_and_skips_drafts() {
+        use std::io::Write as _;
+
+        let (base, calls) = crate::net::testing::serve(|mut stream| {
+            let mut buf = [0u8; 1024];
+            let n = stream.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let first_line = req.lines().next().unwrap_or("");
+            let body = if first_line.contains("page=1") {
+                r#"[{"tag_name":"v2.6.0","assets":[]},{"tag_name":"vanilla-draft","draft":true,"assets":[]}]"#
+            } else if first_line.contains("page=2") {
+                r#"[{"tag_name":"v2.5.0","assets":[]},{"tag_name":"vanilla-2.2.4.3-26770943","assets":[]}]"#
+            } else {
+                "[]"
+            };
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(reply.as_bytes());
+        });
+
+        let client = reqwest::Client::new();
+        let url = format!("{base}releases");
+        let found = fetch_latest_release_from(&url, None, &client, 2)
+            .await
+            .unwrap()
+            .expect("should find vanilla release on page 2");
+        assert_eq!(found.tag(), "vanilla-2.2.4.3-26770943");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 }
