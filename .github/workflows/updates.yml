@@ -51,6 +51,7 @@ jobs:
 
       - name: Compare the pins with upstream
         id: upstream
+        shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 scripts/resolve-upstream.py | tee -a "$GITHUB_OUTPUT"
@@ -65,13 +66,20 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Rewrite the pins in the Dockerfile and the architecture table
+        shell: bash
+        env:
+          L4DTOOLZ_VERSION: ${{ needs.resolve.outputs.l4dtoolz_version }}
+          L4DTOOLZ_BUILD: ${{ needs.resolve.outputs.l4dtoolz_build }}
+          PLUGINS_REF: ${{ needs.resolve.outputs.plugins_ref }}
+          BLOCK_LOGON_RELEASE: ${{ needs.resolve.outputs.block_logon_release }}
+          BLOCK_LOGON_ASSET: ${{ needs.resolve.outputs.block_logon_asset }}
         run: |
           python3 scripts/apply-bump.py \
-            --l4dtoolz-version '${{ needs.resolve.outputs.l4dtoolz_version }}' \
-            --l4dtoolz-build '${{ needs.resolve.outputs.l4dtoolz_build }}' \
-            --plugins-ref '${{ needs.resolve.outputs.plugins_ref }}' \
-            --block-logon-release '${{ needs.resolve.outputs.block_logon_release }}' \
-            --block-logon-asset '${{ needs.resolve.outputs.block_logon_asset }}'
+            --l4dtoolz-version "$L4DTOOLZ_VERSION" \
+            --l4dtoolz-build "$L4DTOOLZ_BUILD" \
+            --plugins-ref "$PLUGINS_REF" \
+            --block-logon-release "$BLOCK_LOGON_RELEASE" \
+            --block-logon-asset "$BLOCK_LOGON_ASSET"
 
       - name: Gate on CI and land on main
         uses: Delnegend/actions/gate-and-land@main  # nosemgrep
