@@ -63,6 +63,7 @@ jobs:
         with:
           version: ${{ needs.prepare.outputs.version }}
           publish: ${{ needs.prepare.outputs.publish }}
+          rust-cache: "true"
           token: ${{ secrets.GITHUB_TOKEN }}
           target: server
           build-args: |
